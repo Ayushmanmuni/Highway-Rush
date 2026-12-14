@@ -1,0 +1,6 @@
+{
+  "name": "Highway Rush: India",
+  "description": "Endless 3D Indian highway motorcycle racing with dynamic road zones, AI rivals, unpredictable local traffic, horn-to-yield mechanics, and a 24-hour day/night cycle.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
