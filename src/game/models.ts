@@ -2129,7 +2129,28 @@ export type PropKind =
   | 'wheat_field'
   | 'temple'
   | 'ghat_retaining_wall'
-  | 'finish_arch';
+  | 'finish_arch'
+  | 'taj_mahal'
+  | 'india_gate'
+  | 'qutub_minar'
+  | 'hawa_mahal'
+  | 'gateway_of_india'
+  | 'charminar'
+  | 'golden_temple'
+  | 'howrah_bridge'
+  | 'statue_of_unity'
+  | 'kerala_houseboat'
+  | 'prayer_flags'
+  | 'konark_wheel'
+  | 'gopuram_temple'
+  | 'stupa_dome'
+  | 'sikkim_monastery'
+  | 'mysore_palace'
+  | 'auroville_dome'
+  | 'lighthouse_fort'
+  | 'waterfall_cliff'
+  | 'shikara_boat'
+  | 'city_skyline';
 
 export interface PropRig {
   root: THREE.Group;
@@ -4321,6 +4342,644 @@ export function buildRoadsideProp(kind: PropKind, textures: ProceduralTextureSet
     mossCap.position.set(-3.4, 14.0, 0);
 
     root.add(curbBase, hazardStripe, cliffMass, mossCap);
+  } else if (kind === 'taj_mahal') {
+    const marbleMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.38, metalness: 0.05 });
+    const marbleShadeMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.5 });
+    const sandstoneMat = new THREE.MeshStandardMaterial({ color: 0x9a3412, roughness: 0.82 });
+    const archDarkMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.9 });
+    const goldMat = new THREE.MeshStandardMaterial({ color: 0xfbbf24, roughness: 0.25, metalness: 0.85 });
+    const poolMat = new THREE.MeshStandardMaterial({ color: 0x0ea5e9, roughness: 0.12, metalness: 0.35 });
+    const grassMat = new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.9 });
+    const cypressMat = new THREE.MeshStandardMaterial({ color: 0x14532d, roughness: 0.92 });
+    const glowMat = new THREE.MeshStandardMaterial({
+      color: 0xfff7ed,
+      emissive: 0xfde68a,
+      emissiveIntensity: 0.65,
+    });
+    emissiveMats.push(glowMat);
+
+    // Charbagh garden base & reflecting pool
+    const lawn = new THREE.Mesh(new THREE.BoxGeometry(36, 0.5, 42), grassMat);
+    lawn.position.set(0, 0.1, 0);
+    const pool = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.56, 20), poolMat);
+    pool.position.set(0, 0.12, 13.5);
+    root.add(lawn, pool);
+
+    // Cypress avenues along reflecting pool
+    [-3.6, 3.6].forEach((cx) => {
+      for (let i = 0; i < 4; i++) {
+        const tree = new THREE.Mesh(new THREE.ConeGeometry(0.65, 4.0, 6), cypressMat);
+        tree.position.set(cx, 2.2, 6 + i * 4.2);
+        root.add(tree);
+      }
+    });
+
+    // Red sandstone lower base & white marble plinth
+    const redBase = new THREE.Mesh(new THREE.BoxGeometry(30, 1.4, 24), sandstoneMat);
+    redBase.position.set(0, 0.7, -3.5);
+    const whitePlinth = new THREE.Mesh(new THREE.BoxGeometry(26, 2.2, 22), marbleShadeMat);
+    whitePlinth.position.set(0, 2.1, -3.5);
+    whitePlinth.receiveShadow = true;
+    root.add(redBase, whitePlinth);
+
+    // Main mausoleum block
+    const body = new THREE.Mesh(new THREE.BoxGeometry(15.5, 9.6, 15.5), marbleMat);
+    body.position.set(0, 7.9, -3.5);
+    body.castShadow = true;
+    body.receiveShadow = true;
+    root.add(body);
+
+    // Four central iwans (arched alcoves)
+    [0, Math.PI / 2, Math.PI, -Math.PI / 2].forEach((ang) => {
+      const iwan = new THREE.Mesh(new THREE.BoxGeometry(5.6, 6.8, 0.6), archDarkMat);
+      iwan.position.set(Math.sin(ang) * 7.65, 6.8, -3.5 + Math.cos(ang) * 7.65);
+      iwan.rotation.y = ang;
+      root.add(iwan);
+      const glow = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 4.8), glowMat);
+      glow.position.set(Math.sin(ang) * 7.98, 6.4, -3.5 + Math.cos(ang) * 7.98);
+      glow.rotation.y = ang;
+      root.add(glow);
+    });
+
+    // Central grand onion dome + drum + kalash finial
+    const drum = new THREE.Mesh(new THREE.CylinderGeometry(4.4, 4.6, 3.2, 20), marbleMat);
+    drum.position.set(0, 14.0, -3.5);
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(5.2, 20, 16, 0, Math.PI * 2, 0, Math.PI * 0.68), marbleMat);
+    dome.scale.set(1, 1.18, 1);
+    dome.position.set(0, 17.6, -3.5);
+    dome.castShadow = true;
+    const finial = new THREE.Mesh(new THREE.ConeGeometry(0.45, 3.2, 8), goldMat);
+    finial.position.set(0, 24.4, -3.5);
+    root.add(drum, dome, finial);
+
+    // 4 Corner chhatris on roof
+    [[-4.8, -4.8], [4.8, -4.8], [-4.8, 4.8], [4.8, 4.8]].forEach(([dx, dz]) => {
+      const chDrum = new THREE.Mesh(new THREE.CylinderGeometry(1.4, 1.5, 1.6, 10), marbleShadeMat);
+      chDrum.position.set(dx, 13.5, -3.5 + dz);
+      const chDome = new THREE.Mesh(new THREE.SphereGeometry(1.65, 12, 10), marbleMat);
+      chDome.position.set(dx, 14.9, -3.5 + dz);
+      const chPin = new THREE.Mesh(new THREE.ConeGeometry(0.2, 1.0, 6), goldMat);
+      chPin.position.set(dx, 16.9, -3.5 + dz);
+      root.add(chDrum, chDome, chPin);
+    });
+
+    // 4 Iconic slender corner minarets
+    [[-11.6, -12.6], [11.6, -12.6], [-11.6, 5.6], [11.6, 5.6]].forEach(([mx, mz]) => {
+      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.72, 1.15, 17.5, 12), marbleMat);
+      shaft.position.set(mx, 11.4, mz);
+      shaft.castShadow = true;
+      root.add(shaft);
+      [8.5, 13.2, 18.0].forEach((by) => {
+        const balc = new THREE.Mesh(new THREE.CylinderGeometry(1.25, 1.25, 0.35, 12), marbleShadeMat);
+        balc.position.set(mx, by, mz);
+        root.add(balc);
+      });
+      const cap = new THREE.Mesh(new THREE.SphereGeometry(0.92, 10, 8), marbleMat);
+      cap.position.set(mx, 20.6, mz);
+      const pin = new THREE.Mesh(new THREE.ConeGeometry(0.18, 1.1, 6), goldMat);
+      pin.position.set(mx, 21.8, mz);
+      root.add(cap, pin);
+    });
+  } else if (kind === 'india_gate') {
+    const stoneMat = new THREE.MeshStandardMaterial({ color: 0xd6a575, roughness: 0.78 });
+    const darkStoneMat = new THREE.MeshStandardMaterial({ color: 0xa16236, roughness: 0.85 });
+    const flameMat = new THREE.MeshStandardMaterial({
+      color: 0xfef08a,
+      emissive: 0xf97316,
+      emissiveIntensity: 1.5,
+    });
+    emissiveMats.push(flameMat);
+
+    const plinth = new THREE.Mesh(new THREE.BoxGeometry(24, 1.2, 10), darkStoneMat);
+    plinth.position.y = 0.6;
+    const leftPier = new THREE.Mesh(new THREE.BoxGeometry(5.6, 17.5, 6.6), stoneMat);
+    leftPier.position.set(-7.2, 9.6, 0);
+    leftPier.castShadow = true;
+    const rightPier = leftPier.clone();
+    rightPier.position.x = 7.2;
+    const topLintel = new THREE.Mesh(new THREE.BoxGeometry(20.6, 6.8, 6.8), stoneMat);
+    topLintel.position.set(0, 19.6, 0);
+    topLintel.castShadow = true;
+    const cornice = new THREE.Mesh(new THREE.BoxGeometry(22.4, 1.6, 7.6), darkStoneMat);
+    cornice.position.set(0, 23.6, 0);
+    const crown = new THREE.Mesh(new THREE.BoxGeometry(17.2, 2.6, 6.0), stoneMat);
+    crown.position.set(0, 25.5, 0);
+    const domeCap = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 4.0, 1.6, 12), darkStoneMat);
+    domeCap.position.set(0, 27.4, 0);
+    const flame = new THREE.Mesh(new THREE.ConeGeometry(0.65, 2.2, 8), flameMat);
+    flame.position.set(0, 2.4, 0);
+    root.add(plinth, leftPier, rightPier, topLintel, cornice, crown, domeCap, flame);
+  } else if (kind === 'qutub_minar') {
+    const redMat = new THREE.MeshStandardMaterial({ color: 0x9f3b2e, roughness: 0.78 });
+    const marbleBandMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.48 });
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(4.4, 5.2, 1.8, 16), redMat);
+    base.position.y = 0.9;
+    root.add(base);
+    const tiers = [
+      { h: 10.5, r1: 3.7, r2: 4.3, y: 6.8, mat: redMat },
+      { h: 8.0, r1: 3.0, r2: 3.55, y: 16.0, mat: redMat },
+      { h: 6.5, r1: 2.35, r2: 2.85, y: 23.2, mat: redMat },
+      { h: 5.2, r1: 1.8, r2: 2.2, y: 29.0, mat: marbleBandMat },
+      { h: 4.6, r1: 1.25, r2: 1.68, y: 33.8, mat: marbleBandMat },
+    ];
+    tiers.forEach((tr) => {
+      const seg = new THREE.Mesh(new THREE.CylinderGeometry(tr.r1, tr.r2, tr.h, 16), tr.mat);
+      seg.position.y = tr.y;
+      seg.castShadow = true;
+      const ring = new THREE.Mesh(
+        new THREE.CylinderGeometry(tr.r1 + 0.42, tr.r1 + 0.25, 0.7, 16),
+        marbleBandMat
+      );
+      ring.position.y = tr.y + tr.h * 0.5;
+      root.add(seg, ring);
+    });
+  } else if (kind === 'hawa_mahal') {
+    const pinkMat = new THREE.MeshStandardMaterial({ color: 0xe07a7a, roughness: 0.72 });
+    const trimMat = new THREE.MeshStandardMaterial({ color: 0xfee2e2, roughness: 0.58 });
+    const winMat = new THREE.MeshStandardMaterial({
+      color: 0x3b1d1d,
+      emissive: 0xfbbf24,
+      emissiveIntensity: 0.35,
+    });
+    emissiveMats.push(winMat);
+    const podium = new THREE.Mesh(new THREE.BoxGeometry(24, 1.5, 9), trimMat);
+    podium.position.y = 0.75;
+    root.add(podium);
+    const levels = [
+      { w: 22.5, h: 4.8, y: 3.9, bays: 7 },
+      { w: 21.0, h: 4.5, y: 8.5, bays: 7 },
+      { w: 18.2, h: 4.2, y: 12.8, bays: 5 },
+      { w: 13.5, h: 3.8, y: 16.8, bays: 3 },
+      { w: 8.2, h: 3.2, y: 20.2, bays: 1 },
+    ];
+    levels.forEach((lv) => {
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(lv.w, lv.h, 5.4), pinkMat);
+      wall.position.y = lv.y;
+      wall.castShadow = true;
+      const band = new THREE.Mesh(new THREE.BoxGeometry(lv.w + 0.6, 0.45, 5.9), trimMat);
+      band.position.y = lv.y + lv.h * 0.5;
+      root.add(wall, band);
+      const step = lv.w / (lv.bays + 0.6);
+      for (let b = 0; b < lv.bays; b++) {
+        const bx = -((lv.bays - 1) * step) / 2 + b * step;
+        const bay = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 0.9, lv.h * 0.78, 6), pinkMat);
+        bay.position.set(bx, lv.y, 2.9);
+        const wPane = new THREE.Mesh(new THREE.BoxGeometry(0.75, lv.h * 0.45, 0.25), winMat);
+        wPane.position.set(bx, lv.y, 3.72);
+        const dome = new THREE.Mesh(new THREE.SphereGeometry(0.92, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.6), trimMat);
+        dome.position.set(bx, lv.y + lv.h * 0.4, 2.9);
+        root.add(bay, wPane, dome);
+      }
+    });
+  } else if (kind === 'gateway_of_india') {
+    const basaltMat = new THREE.MeshStandardMaterial({ color: 0xa68966, roughness: 0.8 });
+    const trimMat = new THREE.MeshStandardMaterial({ color: 0x786248, roughness: 0.85 });
+    const glowMat = new THREE.MeshStandardMaterial({
+      color: 0xfef3c7,
+      emissive: 0xf59e0b,
+      emissiveIntensity: 0.5,
+    });
+    emissiveMats.push(glowMat);
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(28, 1.4, 14), trimMat);
+    deck.position.y = 0.7;
+    const leftWing = new THREE.Mesh(new THREE.BoxGeometry(7.2, 13.5, 8.2), basaltMat);
+    leftWing.position.set(-8.6, 8.0, 0);
+    leftWing.castShadow = true;
+    const rightWing = leftWing.clone();
+    rightWing.position.x = 8.6;
+    const bridge = new THREE.Mesh(new THREE.BoxGeometry(10.8, 6.2, 8.2), basaltMat);
+    bridge.position.set(0, 13.6, 0);
+    const centralDome = new THREE.Mesh(
+      new THREE.SphereGeometry(3.8, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.65),
+      basaltMat
+    );
+    centralDome.position.set(0, 16.9, 0);
+    root.add(deck, leftWing, rightWing, bridge, centralDome);
+    [-11.8, -5.4, 5.4, 11.8].forEach((tx) => {
+      const turret = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.35, 18.2, 8), basaltMat);
+      turret.position.set(tx, 10.2, 3.6);
+      const tDome = new THREE.Mesh(new THREE.SphereGeometry(1.25, 10, 8), trimMat);
+      tDome.position.set(tx, 19.6, 3.6);
+      const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.32, 6, 6), glowMat);
+      lamp.position.set(tx, 17.5, 4.8);
+      root.add(turret, tDome, lamp);
+    });
+  } else if (kind === 'charminar') {
+    const limeMat = new THREE.MeshStandardMaterial({ color: 0xe7d9c4, roughness: 0.74 });
+    const shadeMat = new THREE.MeshStandardMaterial({ color: 0xbca98e, roughness: 0.8 });
+    const base = new THREE.Mesh(new THREE.BoxGeometry(16.5, 1.2, 16.5), shadeMat);
+    base.position.y = 0.6;
+    root.add(base);
+    [[-5.2, -5.2], [5.2, -5.2], [-5.2, 5.2], [5.2, 5.2]].forEach(([px, pz]) => {
+      const pier = new THREE.Mesh(new THREE.BoxGeometry(3.6, 13.5, 3.6), limeMat);
+      pier.position.set(px, 7.6, pz);
+      pier.castShadow = true;
+      const minaret = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.55, 21.0, 12), limeMat);
+      minaret.position.set(px, 19.5, pz);
+      minaret.castShadow = true;
+      const dome = new THREE.Mesh(new THREE.SphereGeometry(1.65, 12, 10), shadeMat);
+      dome.position.set(px, 30.8, pz);
+      root.add(pier, minaret, dome);
+      [19.5, 25.0, 29.0].forEach((by) => {
+        const balc = new THREE.Mesh(new THREE.CylinderGeometry(1.85, 1.7, 0.55, 12), shadeMat);
+        balc.position.set(px, by, pz);
+        root.add(balc);
+      });
+    });
+    const upperDeck = new THREE.Mesh(new THREE.BoxGeometry(13.8, 3.8, 13.8), limeMat);
+    upperDeck.position.y = 13.8;
+    const gallery = new THREE.Mesh(new THREE.BoxGeometry(14.6, 1.1, 14.6), shadeMat);
+    gallery.position.y = 16.2;
+    root.add(upperDeck, gallery);
+  } else if (kind === 'golden_temple') {
+    const goldMat = new THREE.MeshStandardMaterial({
+      color: 0xfacc15,
+      roughness: 0.2,
+      metalness: 0.9,
+      emissive: 0xca8a04,
+      emissiveIntensity: 0.35,
+    });
+    emissiveMats.push(goldMat);
+    const marbleMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.36 });
+    const waterMat = new THREE.MeshStandardMaterial({ color: 0x06b6d4, roughness: 0.14, metalness: 0.45 });
+    const sarovarBorder = new THREE.Mesh(new THREE.BoxGeometry(34, 0.7, 34), marbleMat);
+    sarovarBorder.position.y = 0.2;
+    const sarovarWater = new THREE.Mesh(new THREE.BoxGeometry(27, 0.78, 27), waterMat);
+    sarovarWater.position.y = 0.22;
+    const causeway = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.95, 14), marbleMat);
+    causeway.position.set(0, 0.35, 9.5);
+    const sanctumLower = new THREE.Mesh(new THREE.BoxGeometry(10.5, 4.6, 10.5), marbleMat);
+    sanctumLower.position.y = 2.8;
+    sanctumLower.castShadow = true;
+    const sanctumUpper = new THREE.Mesh(new THREE.BoxGeometry(10.2, 5.4, 10.2), goldMat);
+    sanctumUpper.position.y = 7.6;
+    sanctumUpper.castShadow = true;
+    const mainDome = new THREE.Mesh(new THREE.SphereGeometry(3.4, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.7), goldMat);
+    mainDome.position.y = 12.2;
+    mainDome.scale.set(1, 1.15, 1);
+    const kalash = new THREE.Mesh(new THREE.ConeGeometry(0.32, 2.1, 8), goldMat);
+    kalash.position.y = 16.5;
+    root.add(sarovarBorder, sarovarWater, causeway, sanctumLower, sanctumUpper, mainDome, kalash);
+    [[-4.0, -4.0], [4.0, -4.0], [-4.0, 4.0], [4.0, 4.0]].forEach(([dx, dz]) => {
+      const kDome = new THREE.Mesh(new THREE.SphereGeometry(1.1, 10, 8), goldMat);
+      kDome.position.set(dx, 10.9, dz);
+      root.add(kDome);
+    });
+  } else if (kind === 'howrah_bridge') {
+    const steelMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.48, metalness: 0.72 });
+    const lightMat = new THREE.MeshStandardMaterial({
+      color: 0xfef08a,
+      emissive: 0x38bdf8,
+      emissiveIntensity: 0.85,
+    });
+    emissiveMats.push(lightMat);
+    const spanW = 24;
+    const sideOffsetZ = 0;
+    [-12, 12].forEach((tx) => {
+      const legA = new THREE.Mesh(new THREE.BoxGeometry(1.4, 24, 1.4), steelMat);
+      legA.position.set(tx, 12, sideOffsetZ - 18);
+      const legB = legA.clone();
+      legB.position.set(tx, 12, sideOffsetZ + 18);
+      const crossBeam = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.3, 37.5), steelMat);
+      crossBeam.position.set(tx, 23.2, sideOffsetZ);
+      root.add(legA, legB, crossBeam);
+    });
+    const topChordL = new THREE.Mesh(new THREE.BoxGeometry(1.0, 1.1, 38), steelMat);
+    topChordL.position.set(-12, 18.0, sideOffsetZ);
+    const topChordR = topChordL.clone();
+    topChordR.position.set(12, 18.0, sideOffsetZ);
+    const overheadTie = new THREE.Mesh(new THREE.BoxGeometry(spanW + 1.2, 1.2, 1.2), steelMat);
+    overheadTie.position.set(0, 23.2, 0);
+    const beacon = new THREE.Mesh(new THREE.BoxGeometry(spanW * 0.8, 0.35, 0.35), lightMat);
+    beacon.position.set(0, 22.3, 0);
+    root.add(topChordL, topChordR, overheadTie, beacon);
+    for (let s = -16; s <= 16; s += 8) {
+      const diagL = new THREE.Mesh(new THREE.BoxGeometry(0.6, 13.5, 0.6), steelMat);
+      diagL.position.set(-12, 12.2, s);
+      diagL.rotation.x = s < 0 ? 0.52 : -0.52;
+      const diagR = diagL.clone();
+      diagR.position.x = 12;
+      root.add(diagL, diagR);
+    }
+  } else if (kind === 'statue_of_unity') {
+    const bronzeMat = new THREE.MeshStandardMaterial({ color: 0x7c5438, roughness: 0.45, metalness: 0.65 });
+    const baseMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.78 });
+    const plinth = new THREE.Mesh(new THREE.CylinderGeometry(8.5, 11.2, 5.5, 8), baseMat);
+    plinth.position.y = 2.75;
+    const upperBase = new THREE.Mesh(new THREE.BoxGeometry(10.2, 4.0, 7.6), baseMat);
+    upperBase.position.y = 7.4;
+    const legs = new THREE.Mesh(new THREE.BoxGeometry(6.8, 17.5, 4.8), bronzeMat);
+    legs.position.y = 18.0;
+    legs.castShadow = true;
+    const torso = new THREE.Mesh(new THREE.BoxGeometry(8.2, 14.5, 5.4), bronzeMat);
+    torso.position.y = 33.8;
+    torso.castShadow = true;
+    const shawl = new THREE.Mesh(new THREE.BoxGeometry(9.0, 12.0, 2.2), bronzeMat);
+    shawl.position.set(-0.5, 32.8, 2.2);
+    shawl.rotation.z = 0.08;
+    const head = new THREE.Mesh(new THREE.SphereGeometry(2.8, 14, 12), bronzeMat);
+    head.position.y = 43.8;
+    head.castShadow = true;
+    root.add(plinth, upperBase, legs, torso, shawl, head);
+  } else if (kind === 'kerala_houseboat') {
+    const woodMat = new THREE.MeshStandardMaterial({ color: 0x5c3a21, roughness: 0.85 });
+    const thatchMat = new THREE.MeshStandardMaterial({ color: 0xc29b58, roughness: 0.92 });
+    const lampMat = new THREE.MeshStandardMaterial({
+      color: 0xfef08a,
+      emissive: 0xf59e0b,
+      emissiveIntensity: 1.0,
+    });
+    emissiveMats.push(lampMat);
+    const hull = new THREE.Mesh(new THREE.BoxGeometry(3.8, 1.15, 12.5), woodMat);
+    hull.position.y = 0.35;
+    hull.castShadow = true;
+    const bow = new THREE.Mesh(new THREE.ConeGeometry(2.0, 3.2, 4), woodMat);
+    bow.rotation.x = Math.PI / 2;
+    bow.rotation.y = Math.PI / 4;
+    bow.position.set(0, 0.7, 7.6);
+    const cabin = new THREE.Mesh(new THREE.CylinderGeometry(2.15, 2.15, 7.8, 10, 1, false, 0, Math.PI), thatchMat);
+    cabin.rotation.z = Math.PI / 2;
+    cabin.rotation.y = Math.PI / 2;
+    cabin.position.set(0, 0.95, -0.4);
+    const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.28, 8, 8), lampMat);
+    lamp.position.set(0, 1.65, 4.1);
+    root.add(hull, bow, cabin, lamp);
+  } else if (kind === 'prayer_flags') {
+    const poleMat = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.9 });
+    const flagColors = [0x2563eb, 0xf8fafc, 0xdc2626, 0x16a34a, 0xfacc15];
+    const poleL = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.2, 9.2, 6), poleMat);
+    poleL.position.set(-10.8, 4.6, 0);
+    const poleR = poleL.clone();
+    poleR.position.set(10.8, 4.6, 0);
+    root.add(poleL, poleR);
+    for (let i = 0; i < 16; i++) {
+      const t = i / 15;
+      const fx = THREE.MathUtils.lerp(-9.8, 9.8, t);
+      const sag = Math.sin(t * Math.PI) * 1.15;
+      const flag = new THREE.Mesh(
+        new THREE.BoxGeometry(0.92, 0.75, 0.08),
+        new THREE.MeshStandardMaterial({ color: flagColors[i % 5], roughness: 0.7, side: THREE.DoubleSide })
+      );
+      flag.position.set(fx, 8.2 - sag, 0);
+      flag.rotation.x = (i % 2 === 0 ? 1 : -1) * 0.12;
+      root.add(flag);
+    }
+  } else if (kind === 'konark_wheel') {
+    const redStoneMat = new THREE.MeshStandardMaterial({ color: 0xb45309, roughness: 0.8 });
+    const darkStoneMat = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.88 });
+    const goldMat = new THREE.MeshStandardMaterial({ color: 0xfbbf24, roughness: 0.3, metalness: 0.8 });
+    const base = new THREE.Mesh(new THREE.BoxGeometry(24, 3.2, 16), darkStoneMat);
+    base.position.y = 1.6;
+    const sanctum = new THREE.Mesh(new THREE.CylinderGeometry(4.5, 8.2, 19.5, 8), redStoneMat);
+    sanctum.position.set(0, 12.6, -1.5);
+    sanctum.castShadow = true;
+    const crown = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 3.6, 1.4, 12), darkStoneMat);
+    crown.position.set(0, 23.0, -1.5);
+    const kalash = new THREE.Mesh(new THREE.ConeGeometry(0.9, 3.4, 8), goldMat);
+    kalash.position.set(0, 25.4, -1.5);
+    // Iconic sculpted Konark chariot wheel facing the road
+    const wheelRim = new THREE.Mesh(new THREE.TorusGeometry(4.2, 0.65, 10, 24), redStoneMat);
+    wheelRim.position.set(0, 4.6, 8.2);
+    const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 1.15, 0.9, 12), goldMat);
+    hub.rotation.x = Math.PI / 2;
+    hub.position.set(0, 4.6, 8.2);
+    root.add(base, sanctum, crown, kalash, wheelRim, hub);
+    for (let s = 0; s < 8; s++) {
+      const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.35, 8.1, 0.35), darkStoneMat);
+      spoke.position.set(0, 4.6, 8.2);
+      spoke.rotation.z = (s * Math.PI) / 8;
+      root.add(spoke);
+    }
+  } else if (kind === 'gopuram_temple') {
+    const tierColors = [0xf59e0b, 0xec4899, 0x06b6d4, 0xef4444, 0x10b981, 0x8b5cf6];
+    const baseStone = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.72 });
+    const goldMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.25, metalness: 0.85 });
+    const plinth = new THREE.Mesh(new THREE.BoxGeometry(19, 6.2, 11.5), baseStone);
+    plinth.position.y = 3.1;
+    plinth.castShadow = true;
+    const archDark = new THREE.Mesh(
+      new THREE.BoxGeometry(5.2, 4.6, 11.8),
+      new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.9 })
+    );
+    archDark.position.y = 2.3;
+    root.add(plinth, archDark);
+    for (let t = 0; t < 6; t++) {
+      const w = 17.5 - t * 2.15;
+      const d = 10.2 - t * 1.15;
+      const tier = new THREE.Mesh(
+        new THREE.BoxGeometry(w, 3.8, d),
+        new THREE.MeshStandardMaterial({ color: tierColors[t], roughness: 0.65 })
+      );
+      tier.position.y = 8.0 + t * 3.75;
+      tier.castShadow = true;
+      root.add(tier);
+    }
+    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(2.0, 2.2, 8.2, 10), goldMat);
+    barrel.rotation.z = Math.PI / 2;
+    barrel.position.y = 30.8;
+    root.add(barrel);
+    [-3.0, -1.5, 0, 1.5, 3.0].forEach((kx) => {
+      const kal = new THREE.Mesh(new THREE.ConeGeometry(0.42, 1.9, 6), goldMat);
+      kal.position.set(kx, 33.4, 0);
+      root.add(kal);
+    });
+  } else if (kind === 'stupa_dome') {
+    const sandstoneMat = new THREE.MeshStandardMaterial({ color: 0xd6b48a, roughness: 0.78 });
+    const trimMat = new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.85 });
+    const goldMat = new THREE.MeshStandardMaterial({ color: 0xfbbf24, roughness: 0.25, metalness: 0.85 });
+    const drum = new THREE.Mesh(new THREE.CylinderGeometry(12.5, 13.8, 3.5, 24), sandstoneMat);
+    drum.position.y = 1.75;
+    const dome = new THREE.Mesh(
+      new THREE.SphereGeometry(11.4, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.55),
+      sandstoneMat
+    );
+    dome.position.y = 3.2;
+    dome.castShadow = true;
+    const harmika = new THREE.Mesh(new THREE.BoxGeometry(4.2, 2.2, 4.2), trimMat);
+    harmika.position.y = 14.6;
+    const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.75, 5.4, 8), goldMat);
+    spire.position.y = 18.2;
+    // Iconic Torana gateway facing highway
+    const pL = new THREE.Mesh(new THREE.BoxGeometry(1.1, 8.5, 1.1), trimMat);
+    pL.position.set(-3.8, 4.25, 14.0);
+    const pR = pL.clone();
+    pR.position.x = 3.8;
+    const beam1 = new THREE.Mesh(new THREE.BoxGeometry(10.6, 0.9, 1.3), sandstoneMat);
+    beam1.position.set(0, 7.6, 14.0);
+    const beam2 = beam1.clone();
+    beam2.position.y = 9.0;
+    root.add(drum, dome, harmika, spire, pL, pR, beam1, beam2);
+  } else if (kind === 'sikkim_monastery') {
+    const crimsonMat = new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.7 });
+    const creamMat = new THREE.MeshStandardMaterial({ color: 0xfef3c7, roughness: 0.76 });
+    const goldRoofMat = new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.3, metalness: 0.75 });
+    const darkTrim = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.85 });
+    const base = new THREE.Mesh(new THREE.BoxGeometry(22, 2.2, 16), creamMat);
+    base.position.y = 1.1;
+    const hall1 = new THREE.Mesh(new THREE.BoxGeometry(18, 6.2, 13.5), crimsonMat);
+    hall1.position.y = 5.2;
+    hall1.castShadow = true;
+    const roof1 = new THREE.Mesh(new THREE.ConeGeometry(13.8, 3.2, 4), goldRoofMat);
+    roof1.rotation.y = Math.PI / 4;
+    roof1.position.y = 9.7;
+    const hall2 = new THREE.Mesh(new THREE.BoxGeometry(12.5, 5.0, 9.8), creamMat);
+    hall2.position.y = 12.2;
+    const roof2 = new THREE.Mesh(new THREE.ConeGeometry(9.6, 3.0, 4), goldRoofMat);
+    roof2.rotation.y = Math.PI / 4;
+    roof2.position.y = 16.0;
+    const band = new THREE.Mesh(new THREE.BoxGeometry(18.5, 0.7, 14.0), darkTrim);
+    band.position.y = 8.1;
+    const finial = new THREE.Mesh(new THREE.ConeGeometry(0.55, 3.2, 8), goldRoofMat);
+    finial.position.y = 18.8;
+    root.add(base, hall1, roof1, hall2, roof2, band, finial);
+  } else if (kind === 'mysore_palace') {
+    const ivoryMat = new THREE.MeshStandardMaterial({ color: 0xfef3c7, roughness: 0.6 });
+    const terraMat = new THREE.MeshStandardMaterial({ color: 0xc2410c, roughness: 0.65 });
+    const goldMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.25, metalness: 0.85 });
+    const bulbGlow = new THREE.MeshStandardMaterial({
+      color: 0xfef08a,
+      emissive: 0xf59e0b,
+      emissiveIntensity: 0.75,
+    });
+    emissiveMats.push(bulbGlow);
+    const wing = new THREE.Mesh(new THREE.BoxGeometry(32, 10.5, 14), ivoryMat);
+    wing.position.y = 5.25;
+    wing.castShadow = true;
+    const cornice = new THREE.Mesh(new THREE.BoxGeometry(32.8, 1.0, 14.8), bulbGlow);
+    cornice.position.y = 10.6;
+    const centerBlock = new THREE.Mesh(new THREE.BoxGeometry(12, 15.5, 12.5), ivoryMat);
+    centerBlock.position.y = 7.75;
+    const centerDome = new THREE.Mesh(new THREE.SphereGeometry(5.2, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.65), terraMat);
+    centerDome.position.y = 16.5;
+    const centerFinial = new THREE.Mesh(new THREE.ConeGeometry(0.6, 3.8, 8), goldMat);
+    centerFinial.position.y = 22.8;
+    root.add(wing, cornice, centerBlock, centerDome, centerFinial);
+    [-12.5, -6.2, 6.2, 12.5].forEach((tx) => {
+      const tower = new THREE.Mesh(new THREE.CylinderGeometry(1.7, 2.0, 13.5, 8), ivoryMat);
+      tower.position.set(tx, 6.75, 4.8);
+      const tDome = new THREE.Mesh(new THREE.SphereGeometry(2.1, 10, 8), terraMat);
+      tDome.position.set(tx, 14.0, 4.8);
+      const pin = new THREE.Mesh(new THREE.ConeGeometry(0.28, 1.8, 6), goldMat);
+      pin.position.set(tx, 16.6, 4.8);
+      root.add(tower, tDome, pin);
+    });
+  } else if (kind === 'auroville_dome') {
+    const goldMat = new THREE.MeshStandardMaterial({
+      color: 0xfacc15,
+      roughness: 0.2,
+      metalness: 0.9,
+      emissive: 0xd97706,
+      emissiveIntensity: 0.35,
+    });
+    emissiveMats.push(goldMat);
+    const grassMat = new THREE.MeshStandardMaterial({ color: 0x16a34a, roughness: 0.9 });
+    const lawn = new THREE.Mesh(new THREE.CylinderGeometry(16, 18, 1.4, 24), grassMat);
+    lawn.position.y = 0.7;
+    const sphere = new THREE.Mesh(new THREE.SphereGeometry(9.6, 24, 20), goldMat);
+    sphere.scale.set(1.06, 0.94, 1.06);
+    sphere.position.y = 10.6;
+    sphere.castShadow = true;
+    root.add(lawn, sphere);
+  } else if (kind === 'lighthouse_fort') {
+    const fortMat = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.88 });
+    const whiteMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.55 });
+    const redMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.55 });
+    const beaconMat = new THREE.MeshStandardMaterial({
+      color: 0xfef9c3,
+      emissive: 0xfef08a,
+      emissiveIntensity: 1.5,
+    });
+    emissiveMats.push(beaconMat);
+    const bastion = new THREE.Mesh(new THREE.CylinderGeometry(8.5, 9.8, 5.2, 8), fortMat);
+    bastion.position.y = 2.6;
+    bastion.castShadow = true;
+    const towerLower = new THREE.Mesh(new THREE.CylinderGeometry(2.1, 3.0, 9.0, 12), whiteMat);
+    towerLower.position.y = 9.5;
+    const towerStripe = new THREE.Mesh(new THREE.CylinderGeometry(1.75, 2.1, 5.2, 12), redMat);
+    towerStripe.position.y = 16.4;
+    const towerTop = new THREE.Mesh(new THREE.CylinderGeometry(1.5, 1.75, 4.2, 12), whiteMat);
+    towerTop.position.y = 21.0;
+    const lamp = new THREE.Mesh(new THREE.SphereGeometry(1.35, 10, 8), beaconMat);
+    lamp.position.y = 24.0;
+    const cap = new THREE.Mesh(new THREE.ConeGeometry(1.9, 2.2, 10), redMat);
+    cap.position.y = 26.2;
+    root.add(bastion, towerLower, towerStripe, towerTop, lamp, cap);
+  } else if (kind === 'waterfall_cliff') {
+    const rockMat = new THREE.MeshStandardMaterial({ color: 0x44403c, roughness: 0.94 });
+    const mossMat = new THREE.MeshStandardMaterial({ color: 0x166534, roughness: 0.92 });
+    const waterFallMat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x0284c7,
+      emissiveIntensity: 0.25,
+      roughness: 0.12,
+      transparent: true,
+      opacity: 0.88,
+    });
+    const cliffL = new THREE.Mesh(new THREE.BoxGeometry(11, 28, 12), rockMat);
+    cliffL.position.set(-7.5, 14, 0);
+    cliffL.castShadow = true;
+    const cliffR = new THREE.Mesh(new THREE.BoxGeometry(11, 30, 12), rockMat);
+    cliffR.position.set(7.5, 15, 0);
+    cliffR.castShadow = true;
+    const cliffBack = new THREE.Mesh(new THREE.BoxGeometry(26, 31, 7), rockMat);
+    cliffBack.position.set(0, 15.5, -4.5);
+    const cap = new THREE.Mesh(new THREE.BoxGeometry(28, 2.4, 14), mossMat);
+    cap.position.set(0, 30.8, -1.0);
+    const chute = new THREE.Mesh(new THREE.BoxGeometry(5.6, 29.5, 1.4), waterFallMat);
+    chute.position.set(0, 14.8, -0.3);
+    const plungePool = new THREE.Mesh(new THREE.CylinderGeometry(8.2, 8.8, 0.9, 16), waterFallMat);
+    plungePool.position.set(0, 0.35, 3.2);
+    root.add(cliffL, cliffR, cliffBack, cap, chute, plungePool);
+  } else if (kind === 'shikara_boat') {
+    const woodMat = new THREE.MeshStandardMaterial({ color: 0x451a03, roughness: 0.78 });
+    const canopyMat = new THREE.MeshStandardMaterial({ color: 0xbe123c, roughness: 0.6 });
+    const goldMat = new THREE.MeshStandardMaterial({ color: 0xfbbf24, roughness: 0.3, metalness: 0.7 });
+    const lampMat = new THREE.MeshStandardMaterial({
+      color: 0xfef08a,
+      emissive: 0xf59e0b,
+      emissiveIntensity: 1.1,
+    });
+    emissiveMats.push(lampMat);
+    const hull = new THREE.Mesh(new THREE.BoxGeometry(3.4, 1.1, 13.5), woodMat);
+    hull.position.y = 0.35;
+    const cabin = new THREE.Mesh(new THREE.BoxGeometry(3.0, 2.4, 8.8), woodMat);
+    cabin.position.y = 1.9;
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.5, 9.6), canopyMat);
+    roof.position.y = 3.3;
+    const trim = new THREE.Mesh(new THREE.BoxGeometry(3.55, 0.25, 9.8), goldMat);
+    trim.position.y = 3.05;
+    const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.32, 8, 8), lampMat);
+    lamp.position.set(0, 2.3, 5.2);
+    root.add(hull, cabin, roof, trim, lamp);
+  } else if (kind === 'city_skyline') {
+    const glassMats = [
+      new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.22, metalness: 0.85 }),
+      new THREE.MeshStandardMaterial({ color: 0x1e3a5f, roughness: 0.28, metalness: 0.78 }),
+      new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.3, metalness: 0.75 }),
+    ];
+    const glowWinMat = new THREE.MeshStandardMaterial({
+      color: 0xe0f2fe,
+      emissive: 0x38bdf8,
+      emissiveIntensity: 0.55,
+    });
+    emissiveMats.push(glowWinMat);
+    const towerSpecs = [
+      { x: -12, z: -4, w: 9, h: 42, d: 9 },
+      { x: 0, z: 0, w: 11, h: 58, d: 11 },
+      { x: 13, z: -5, w: 9.5, h: 48, d: 9.5 },
+      { x: -6, z: 10, w: 8, h: 34, d: 8 },
+      { x: 8, z: 11, w: 8.5, h: 38, d: 8.5 },
+    ];
+    towerSpecs.forEach((ts, idx) => {
+      const bldg = new THREE.Mesh(new THREE.BoxGeometry(ts.w, ts.h, ts.d), glassMats[idx % 3]);
+      bldg.position.set(ts.x, ts.h * 0.5, ts.z);
+      bldg.castShadow = true;
+      const crownStrip = new THREE.Mesh(new THREE.BoxGeometry(ts.w + 0.3, 0.7, ts.d + 0.3), glowWinMat);
+      crownStrip.position.set(ts.x, ts.h - 2.0, ts.z);
+      const midStrip = new THREE.Mesh(new THREE.BoxGeometry(ts.w + 0.2, 0.5, ts.d + 0.2), glowWinMat);
+      midStrip.position.set(ts.x, ts.h * 0.62, ts.z);
+      root.add(bldg, crownStrip, midStrip);
+    });
   }
 
   return { root, emissiveMats, waterJets, nightPoolMats };

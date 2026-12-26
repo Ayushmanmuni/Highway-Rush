@@ -378,15 +378,16 @@ export interface RivalTemplate {
 }
 
 export const RIVAL_TEMPLATES: RivalTemplate[] = [
-  { id: 'r1', name: 'Kabir NH48', bikeClass: 'sport', color: 0x22c55e, cruiseKmh: 184, spawnOffsetMeters: 92, aggression: 0.96 },
-  { id: 'r2', name: 'Vikram Apex', bikeClass: 'sport', color: 0x06b6d4, cruiseKmh: 168, spawnOffsetMeters: 58, aggression: 0.9 },
-  { id: 'r3', name: 'Rhea Bullet', bikeClass: 'cruiser', color: 0xec4899, cruiseKmh: 152, spawnOffsetMeters: 26, aggression: 0.8 },
-  { id: 'r4', name: 'Meera Drift', bikeClass: 'commuter', color: 0xf97316, cruiseKmh: 136, spawnOffsetMeters: -8, aggression: 0.85 },
-  { id: 'r5', name: 'Arjun Chowk', bikeClass: 'commuter', color: 0xa855f7, cruiseKmh: 122, spawnOffsetMeters: -24, aggression: 0.82 },
+  { id: 'r1', name: 'Kabir NH48', bikeClass: 'sport', color: 0x22c55e, cruiseKmh: 152, spawnOffsetMeters: 42, aggression: 0.96 },
+  { id: 'r2', name: 'Vikram Apex', bikeClass: 'sport', color: 0x06b6d4, cruiseKmh: 144, spawnOffsetMeters: 28, aggression: 0.9 },
+  { id: 'r3', name: 'Rhea Bullet', bikeClass: 'cruiser', color: 0xec4899, cruiseKmh: 136, spawnOffsetMeters: 16, aggression: 0.84 },
+  { id: 'r4', name: 'Meera Drift', bikeClass: 'commuter', color: 0xf97316, cruiseKmh: 128, spawnOffsetMeters: 6, aggression: 0.82 },
+  { id: 'r5', name: 'Arjun Chowk', bikeClass: 'commuter', color: 0xa855f7, cruiseKmh: 118, spawnOffsetMeters: -8, aggression: 0.8 },
 ];
 
 export const START_HOUR_24 = 7.0;
-export const IN_GAME_HOURS_PER_SECOND = 24 / 300;
+// Slow, natural 24-hour cycle (40 real minutes per full in-game day — ~1.67s per in-game minute)
+export const IN_GAME_HOURS_PER_SECOND = 24 / 2400;
 
 export const SEASON_ORDER: SeasonId[] = ['spring', 'summer', 'monsoon', 'winter'];
 export const SEASON_CYCLE_METERS = 3200;
@@ -586,6 +587,16 @@ export const PHENOMENON_SPECS: Record<ActivePhenomenonId, PhenomenonSpec> = {
 };
 
 export const BIOME_POOL: BiomeId[] = [
+  'agra_taj',
+  'delhi_capital',
+  'jaipur_pink',
+  'mumbai_gateway',
+  'hyderabad_charminar',
+  'amritsar_golden',
+  'kolkata_howrah',
+  'gujarat_kutch',
+  'ladakh_pangong',
+  'kerala_backwaters',
   'mountain_ghats',
   'metropolis',
   'tea_hills',
@@ -621,6 +632,16 @@ export const BIOME_LABELS: Record<BiomeId, string> = {
   metropolis: 'Metro Skyline & Flyover',
   airport_corridor: 'International Airport Strip',
   railway_corridor: 'Konkan Railway Track',
+  agra_taj: 'Taj Mahal, Agra',
+  delhi_capital: 'India Gate & Qutub, Delhi',
+  jaipur_pink: 'Hawa Mahal, Jaipur',
+  mumbai_gateway: 'Gateway of India, Mumbai',
+  hyderabad_charminar: 'Charminar, Hyderabad',
+  amritsar_golden: 'Golden Temple, Amritsar',
+  kolkata_howrah: 'Howrah Bridge, Kolkata',
+  gujarat_kutch: 'Rann of Kutch & Unity, Gujarat',
+  ladakh_pangong: 'Ladakh & Pangong Lake',
+  kerala_backwaters: 'Kerala Backwaters',
 };
 
 export interface BiomePhysicsSpec {
@@ -632,6 +653,76 @@ export interface BiomePhysicsSpec {
 }
 
 export const BIOME_PHYSICS: Record<BiomeId, BiomePhysicsSpec> = {
+  agra_taj: {
+    grip: 1.0,
+    brakeMult: 1.0,
+    shoulderDrag: 1.0,
+    crosswind: 0.04,
+    surfaceHint: 'Agra Heritage Corridor · White Marble Taj Mahal',
+  },
+  delhi_capital: {
+    grip: 1.0,
+    brakeMult: 1.0,
+    shoulderDrag: 1.0,
+    crosswind: 0.06,
+    surfaceHint: 'Kartavya Path · India Gate & Qutub Minar',
+  },
+  jaipur_pink: {
+    grip: 0.98,
+    brakeMult: 0.98,
+    shoulderDrag: 1.0,
+    crosswind: 0.14,
+    surfaceHint: 'Pink City Boulevard · Hawa Mahal & Aravalli Hills',
+  },
+  mumbai_gateway: {
+    grip: 0.98,
+    brakeMult: 0.97,
+    shoulderDrag: 1.0,
+    crosswind: -0.38,
+    surfaceHint: 'Marine Drive · Gateway of India & Arabian Sea',
+  },
+  hyderabad_charminar: {
+    grip: 0.99,
+    brakeMult: 0.98,
+    shoulderDrag: 1.0,
+    crosswind: 0.05,
+    surfaceHint: 'Deccan Heritage · Charminar Archways',
+  },
+  amritsar_golden: {
+    grip: 1.0,
+    brakeMult: 0.99,
+    shoulderDrag: 1.0,
+    crosswind: 0.02,
+    surfaceHint: 'Amritsar Corridor · Golden Temple & Sacred Sarovar',
+  },
+  kolkata_howrah: {
+    grip: 0.98,
+    brakeMult: 0.96,
+    shoulderDrag: 1.0,
+    crosswind: -0.18,
+    surfaceHint: 'Hooghly Riverbank · Iconic Howrah Bridge Truss',
+  },
+  gujarat_kutch: {
+    grip: 0.95,
+    brakeMult: 0.94,
+    shoulderDrag: 1.0,
+    crosswind: 0.3,
+    surfaceHint: 'White Rann Salt Flats · Statue of Unity',
+  },
+  ladakh_pangong: {
+    grip: 0.93,
+    brakeMult: 0.91,
+    shoulderDrag: 1.0,
+    crosswind: -0.28,
+    surfaceHint: 'Khardungla & Pangong Lake · High Himalayan Pass',
+  },
+  kerala_backwaters: {
+    grip: 0.97,
+    brakeMult: 0.96,
+    shoulderDrag: 1.0,
+    crosswind: -0.16,
+    surfaceHint: 'Alleppey Lagoons · Palm Groves & Houseboats',
+  },
   desert: {
     grip: 0.96,
     brakeMult: 0.95,

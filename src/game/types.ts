@@ -79,7 +79,17 @@ export type BiomeId =
   | 'metropolis'
   | 'airport_corridor'
   | 'railway_corridor'
-  | 'coastal_port';
+  | 'coastal_port'
+  | 'agra_taj'
+  | 'delhi_capital'
+  | 'jaipur_pink'
+  | 'mumbai_gateway'
+  | 'hyderabad_charminar'
+  | 'amritsar_golden'
+  | 'kolkata_howrah'
+  | 'gujarat_kutch'
+  | 'ladakh_pangong'
+  | 'kerala_backwaters';
 
 export type SeasonId = 'spring' | 'summer' | 'monsoon' | 'winter';
 export type SeasonPreference = 'auto' | SeasonId;
@@ -252,6 +262,15 @@ export interface HudSnapshot {
   zoneName: string;
   biomeId: BiomeId;
   biomeName: string;
+  stateName: string;
+  stateKind: 'state' | 'ut';
+  stateRegion: string;
+  stateCapital: string;
+  stateHighway: string;
+  majorPlace: string;
+  minorPlace: string;
+  nextStateName: string;
+  statesVisitedCount: number;
   surfaceHint: string;
   zoneAlert: string | null;
   gtaBanner: GtaBannerInfo | null;
