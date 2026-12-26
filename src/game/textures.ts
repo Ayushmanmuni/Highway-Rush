@@ -6,6 +6,7 @@ export interface ProceduralTextureSet {
   asphaltDistrict: THREE.CanvasTexture;
   asphaltMarket: THREE.CanvasTexture;
   asphaltBump: THREE.CanvasTexture;
+  asphaltNormal: THREE.CanvasTexture;
   asphaltRoughness: THREE.CanvasTexture;
   terrainFields: THREE.CanvasTexture;
   terrainJungle: THREE.CanvasTexture;
@@ -15,8 +16,12 @@ export interface ProceduralTextureSet {
   terrainTea: THREE.CanvasTexture;
   terrainPaddy: THREE.CanvasTexture;
   terrainCity: THREE.CanvasTexture;
+  terrainNormal: THREE.CanvasTexture;
+  terrainRoughness: THREE.CanvasTexture;
   riverWater: THREE.CanvasTexture;
   oceanWater: THREE.CanvasTexture;
+  waterNormal: THREE.CanvasTexture;
+  stoneNormal: THREE.CanvasTexture;
   snowPeakTex: THREE.CanvasTexture;
   foliageLeafTex: THREE.CanvasTexture;
   pineNeedleTex: THREE.CanvasTexture;
@@ -280,6 +285,148 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   asphaltRoughness.wrapS = THREE.RepeatWrapping;
   asphaltRoughness.wrapT = THREE.RepeatWrapping;
   asphaltRoughness.needsUpdate = true;
+
+  // Helper: tileable Sobel height-canvas -> linear tangent-space RGB normal map
+  const heightCanvasToNormalTex = (
+    src: HTMLCanvasElement,
+    strength: number,
+    repX = 1,
+    repY = 1
+  ): THREE.CanvasTexture => {
+    const w = src.width;
+    const h = src.height;
+    const sCtx = src.getContext('2d')!;
+    const srcData = sCtx.getImageData(0, 0, w, h).data;
+    const outCanvas = document.createElement('canvas');
+    outCanvas.width = w;
+    outCanvas.height = h;
+    const oCtx = outCanvas.getContext('2d')!;
+    const outImg = oCtx.createImageData(w, h);
+    const dst = outImg.data;
+    const lum = (x: number, y: number): number => {
+      const wx = (x + w) % w;
+      const wy = (y + h) % h;
+      const i = (wy * w + wx) * 4;
+      return (srcData[i] * 0.299 + srcData[i + 1] * 0.587 + srcData[i + 2] * 0.114) / 255;
+    };
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const tl = lum(x - 1, y - 1);
+        const t = lum(x, y - 1);
+        const tr = lum(x + 1, y - 1);
+        const l = lum(x - 1, y);
+        const r = lum(x + 1, y);
+        const bl = lum(x - 1, y + 1);
+        const b = lum(x, y + 1);
+        const br = lum(x + 1, y + 1);
+        const dx = (tr + 2 * r + br) - (tl + 2 * l + bl);
+        const dy = (bl + 2 * b + br) - (tl + 2 * t + tr);
+        const nx = -dx * strength;
+        const ny = -dy * strength;
+        const nz = 1.0;
+        const inv = 1 / Math.hypot(nx, ny, nz);
+        const di = (y * w + x) * 4;
+        dst[di] = Math.round((nx * inv * 0.5 + 0.5) * 255);
+        dst[di + 1] = Math.round((ny * inv * 0.5 + 0.5) * 255);
+        dst[di + 2] = Math.round((nz * inv * 0.5 + 0.5) * 255);
+        dst[di + 3] = 255;
+      }
+    }
+    oCtx.putImageData(outImg, 0, 0);
+    const tex = reg(new THREE.CanvasTexture(outCanvas));
+    tex.colorSpace = THREE.NoColorSpace;
+    tex.anisotropy = aniso;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(repX, repY);
+    tex.needsUpdate = true;
+    return tex;
+  };
+
+  // 4d. Tangent-space Asphalt Normal Map derived from aggregate bump canvas
+  const asphaltNormal = heightCanvasToNormalTex(bumpCanvas, 2.5);
+
+  // 4e. Organic Terrain Height -> Normal Map + Linear Roughness Variation Map
+  const tHeightCanvas = document.createElement('canvas');
+  tHeightCanvas.width = 256;
+  tHeightCanvas.height = 256;
+  const thc = tHeightCanvas.getContext('2d')!;
+  thc.fillStyle = '#808080';
+  thc.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 650; i++) {
+    const x = Math.random() * 256;
+    const y = Math.random() * 256;
+    const r = 4 + Math.random() * 14;
+    const v = Math.floor(85 + Math.random() * 95);
+    const g = thc.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, `rgba(${v},${v},${v},0.35)`);
+    g.addColorStop(1, `rgba(${v},${v},${v},0)`);
+    thc.fillStyle = g;
+    thc.beginPath();
+    thc.arc(x, y, r, 0, Math.PI * 2);
+    thc.fill();
+  }
+  for (let i = 0; i < 3200; i++) {
+    const v = Math.floor(70 + Math.random() * 135);
+    thc.fillStyle = `rgba(${v},${v},${v},0.55)`;
+    thc.fillRect(Math.random() * 256, Math.random() * 256, 2.2, 2.2);
+  }
+  const terrainNormal = heightCanvasToNormalTex(tHeightCanvas, 1.9, 1, 2);
+
+  const tRoughCanvas = document.createElement('canvas');
+  tRoughCanvas.width = 256;
+  tRoughCanvas.height = 256;
+  const tRoughCtx = tRoughCanvas.getContext('2d')!;
+  tRoughCtx.fillStyle = '#e0e0e0';
+  tRoughCtx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 380; i++) {
+    const x = Math.random() * 256;
+    const y = Math.random() * 256;
+    const r = 8 + Math.random() * 22;
+    const v = Math.floor(175 + Math.random() * 72);
+    const g = tRoughCtx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, `rgba(${v},${v},${v},0.45)`);
+    g.addColorStop(1, `rgba(${v},${v},${v},0)`);
+    tRoughCtx.fillStyle = g;
+    tRoughCtx.beginPath();
+    tRoughCtx.arc(x, y, r, 0, Math.PI * 2);
+    tRoughCtx.fill();
+  }
+  const terrainRoughness = reg(new THREE.CanvasTexture(tRoughCanvas));
+  terrainRoughness.colorSpace = THREE.NoColorSpace;
+  terrainRoughness.anisotropy = aniso;
+  terrainRoughness.wrapS = THREE.RepeatWrapping;
+  terrainRoughness.wrapT = THREE.RepeatWrapping;
+  terrainRoughness.repeat.set(1, 2);
+  terrainRoughness.needsUpdate = true;
+
+  // 4f. Tileable Capillary Water Wave Normal Map for secondary micro-sparkles on moving 3D swells
+  const wHeightCanvas = document.createElement('canvas');
+  wHeightCanvas.width = 256;
+  wHeightCanvas.height = 256;
+  const whc = wHeightCanvas.getContext('2d')!;
+  const whImg = whc.createImageData(256, 256);
+  const whd = whImg.data;
+  for (let y = 0; y < 256; y++) {
+    const v = (y / 256) * Math.PI * 2;
+    for (let x = 0; x < 256; x++) {
+      const u = (x / 256) * Math.PI * 2;
+      const hVal =
+        Math.sin(u * 3 + v * 2) * 0.3 +
+        Math.sin(u * 5 - v * 4 + 1.1) * 0.22 +
+        Math.cos(u * 7 + v * 9 - 0.7) * 0.16 +
+        Math.sin(u * 11 - v * 8 + 2.3) * 0.1 +
+        Math.cos(u * 2 - v * 6) * 0.22;
+      const byte = Math.max(0, Math.min(255, Math.round(128 + hVal * 115)));
+      const i = (y * 256 + x) * 4;
+      whd[i] = byte;
+      whd[i + 1] = byte;
+      whd[i + 2] = byte;
+      whd[i + 3] = 255;
+    }
+  }
+  whc.putImageData(whImg, 0, 0);
+  const waterNormal = heightCanvasToNormalTex(wHeightCanvas, 2.3, 2, 4);
 
   // 5. Lush Indian Roadside Terrain (Gravel verge transitioning to green fields & crops)
   const terrainCanvas = document.createElement('canvas');
@@ -1448,6 +1595,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     }
   }
   const templeStone = reg(finalizeTexture(templeCanvas, aniso, 2, 2));
+  const stoneNormal = heightCanvasToNormalTex(templeCanvas, 2.8, 2, 2);
 
   const contCanvas = document.createElement('canvas');
   contCanvas.width = 256;
@@ -1563,6 +1711,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     asphaltDistrict,
     asphaltMarket,
     asphaltBump,
+    asphaltNormal,
     asphaltRoughness,
     terrainFields,
     terrainJungle,
@@ -1572,8 +1721,12 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     terrainTea,
     terrainPaddy,
     terrainCity,
+    terrainNormal,
+    terrainRoughness,
     riverWater,
     oceanWater,
+    waterNormal,
+    stoneNormal,
     snowPeakTex,
     foliageLeafTex,
     pineNeedleTex,

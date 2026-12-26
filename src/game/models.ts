@@ -121,30 +121,36 @@ export function buildMotorcycleModel(
   const paintColor = overrideColor ?? spec.bodyColor;
   const paintMat = new THREE.MeshPhysicalMaterial({
     color: paintColor,
-    metalness: 0.56,
-    roughness: 0.2,
+    metalness: 0.85,
+    roughness: 0.08,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.08,
+    clearcoatRoughness: 0.02,
+    reflectivity: 1.0,
+    envMapIntensity: 2.2,
   });
   const accentMat = new THREE.MeshStandardMaterial({
     color: spec.accentColor,
-    metalness: 0.48,
-    roughness: 0.3,
+    metalness: 0.65,
+    roughness: 0.22,
+    envMapIntensity: 1.8,
   });
   const frameMat = new THREE.MeshStandardMaterial({
     color: 0x18212f,
-    metalness: 0.82,
-    roughness: 0.28,
+    metalness: 0.92,
+    roughness: 0.18,
+    envMapIntensity: 1.8,
   });
   const alloyMat = new THREE.MeshStandardMaterial({
     color: 0x64748b,
-    metalness: 0.85,
-    roughness: 0.24,
+    metalness: 0.95,
+    roughness: 0.12,
+    envMapIntensity: 2.0,
   });
   const chromeMat = new THREE.MeshStandardMaterial({
     color: 0xe2e8f0,
-    metalness: 0.96,
-    roughness: 0.08,
+    metalness: 1.0,
+    roughness: 0.02,
+    envMapIntensity: 2.5,
   });
   const goldForkMat = new THREE.MeshStandardMaterial({
     color: 0xd4a024,
@@ -1050,33 +1056,40 @@ export function buildPlayerCarModel(
   const paintColor = overrideColor ?? spec.bodyColor;
   const paintMat = new THREE.MeshPhysicalMaterial({
     color: paintColor,
-    metalness: 0.58,
-    roughness: 0.18,
+    metalness: 0.85,
+    roughness: 0.08,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.08,
+    clearcoatRoughness: 0.02,
+    reflectivity: 1.0,
+    envMapIntensity: 2.2,
   });
   const trimMat = new THREE.MeshStandardMaterial({
     color: 0x111827,
-    roughness: 0.72,
-    metalness: 0.25,
+    roughness: 0.35,
+    metalness: 0.75,
+    envMapIntensity: 1.5,
   });
   const alloyMat = new THREE.MeshStandardMaterial({
     color: 0xd1d5db,
-    metalness: 0.85,
-    roughness: 0.22,
+    metalness: 0.95,
+    roughness: 0.12,
+    envMapIntensity: 2.0,
   });
   const accentMat = new THREE.MeshStandardMaterial({
     color: spec.accentColor,
-    metalness: 0.45,
-    roughness: 0.3,
+    metalness: 0.65,
+    roughness: 0.22,
+    envMapIntensity: 1.8,
   });
   const glassMat = new THREE.MeshPhysicalMaterial({
     color: 0x0b1220,
-    roughness: 0.06,
-    metalness: 0.2,
+    roughness: 0.02,
+    metalness: 0.3,
     clearcoat: 1.0,
+    transmission: 0.92,
     transparent: true,
-    opacity: 0.72,
+    opacity: 0.75,
+    envMapIntensity: 2.2,
   });
   const headlightMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -2156,53 +2169,137 @@ function getFinishBannerTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+/** Deterministic 32-bit integer hash returning [0, 1] without float drift at large world distances. */
+export function hash2D(ix: number, iz: number): number {
+  let h = Math.imul(ix, 374761393) + Math.imul(iz, 668265263);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+}
+
+/** Smooth 2D value noise returning [0, 1]. */
+export function valueNoise2D(x: number, z: number): number {
+  const ix = Math.floor(x);
+  const iz = Math.floor(z);
+  const fx = x - ix;
+  const fz = z - iz;
+  const ux = fx * fx * (3 - 2 * fx);
+  const uz = fz * fz * (3 - 2 * fz);
+  const a = hash2D(ix, iz);
+  const b = hash2D(ix + 1, iz);
+  const c = hash2D(ix, iz + 1);
+  const d = hash2D(ix + 1, iz + 1);
+  return a + (b - a) * ux + (c - a) * uz + (a - b - c + d) * ux * uz;
+}
+
+/** Multi-octave fractional Brownian motion returning approximately [-1, 1]. */
+export function fbmNoise2D(x: number, z: number, octaves = 4): number {
+  let sum = 0;
+  let amp = 0.5;
+  let freq = 1;
+  let norm = 0;
+  for (let i = 0; i < octaves; i++) {
+    sum += (valueNoise2D(x * freq, z * freq) * 2 - 1) * amp;
+    norm += amp;
+    freq *= 2.07;
+    amp *= 0.48;
+  }
+  return norm > 0 ? sum / norm : 0;
+}
+
+/** Ridged multifractal noise returning [0, 1] for sharp alpine ridges and rocky strata. */
+export function ridgedNoise2D(x: number, z: number, octaves = 4): number {
+  let sum = 0;
+  let amp = 0.5;
+  let freq = 1;
+  let weight = 1;
+  let norm = 0;
+  for (let i = 0; i < octaves; i++) {
+    const n = 1 - Math.abs(valueNoise2D(x * freq, z * freq) * 2 - 1);
+    const signal = n * n * weight;
+    weight = Math.min(1, Math.max(0.2, signal * 1.85));
+    sum += signal * amp;
+    norm += amp;
+    freq *= 2.13;
+    amp *= 0.46;
+  }
+  return norm > 0 ? sum / norm : 0;
+}
+
 export function createMountainRidgeGeometry(
   width: number,
   depth: number,
   height: number,
   snowy: boolean
 ): THREE.BufferGeometry {
-  const segW = 14;
-  const segD = 12;
+  const segW = 24;
+  const segD = 20;
   const geo = new THREE.PlaneGeometry(width, depth, segW, segD);
   geo.rotateX(-Math.PI / 2);
 
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const colors = new Float32Array(pos.count * 3);
-  const cBase = new THREE.Color(snowy ? 0x3b4252 : 0x374736);
-  const cMid = new THREE.Color(snowy ? 0x64748b : 0x4b5c42);
-  const cTop = new THREE.Color(snowy ? 0xf8fafc : 0x6b7b56);
+  const cBase = new THREE.Color(snowy ? 0x333b4a : 0x2f3f2f);
+  const cRock = new THREE.Color(snowy ? 0x576170 : 0x595346);
+  const cMid = new THREE.Color(snowy ? 0x6b7b92 : 0x4b5c42);
+  const cTop = new THREE.Color(snowy ? 0xf8fafc : 0x71815a);
   const tmp = new THREE.Color();
+
+  // Seed varies slightly by dimensions so main, shoulder, and horizon peaks stay distinct
+  const seedX = (width * 0.13 + (snowy ? 17.4 : 3.1));
+  const seedZ = (depth * 0.19 + (snowy ? 9.2 : 11.7));
 
   for (let i = 0; i < pos.count; i++) {
     const vx = pos.getX(i);
     const vz = pos.getZ(i);
     const nx = vx / (width * 0.5);
     const nz = vz / (depth * 0.5);
+
+    // Subtle domain warp breaks elliptical symmetry for natural foothill spurs
+    const warpX = fbmNoise2D(nx * 1.6 + seedX, nz * 1.6 + seedZ, 3) * 0.24;
+    const warpZ = fbmNoise2D(nx * 1.6 - seedZ, nz * 1.6 + seedX, 3) * 0.24;
+    const wx = nx + warpX;
+    const wz = nz + warpZ;
+
     const radialSq = Math.min(1, nx * nx * 0.92 + nz * nz * 0.92);
     const edgeFalloff = Math.max(0, 1 - radialSq);
 
-    const ridge =
-      1 - Math.abs(Math.sin(nx * 2.4 + nz * 1.1) * 0.45 + nz * 0.55);
-    const crag =
-      Math.sin(nx * 6.5 + 1.3) * Math.cos(nz * 5.8 - 0.7) * 0.22 +
-      Math.sin(nx * 11.2 - nz * 9.4) * 0.08;
-    const hNorm = Math.pow(edgeFalloff, 0.85) * Math.max(0.1, ridge + crag);
+    const ridge = ridgedNoise2D(wx * 1.9 + seedX, wz * 1.9 + seedZ, 4);
+    const macro = fbmNoise2D(wx * 1.15 - seedZ, wz * 1.15 + seedX, 3) * 0.26;
+    const crags = fbmNoise2D(nx * 5.2 + seedX, nz * 5.2 - seedZ, 3) * 0.14;
+    const spineBias = Math.max(0, 1 - Math.abs(wz * 0.72 + macro * 0.35)) * 0.22;
+
+    const hNorm = Math.pow(edgeFalloff, 0.78) * Math.max(0.08, ridge * 0.92 + spineBias + macro + crags);
     // Sink perimeter skirt -6.5m below baseline so mountains never float in valleys or on slopes
     const skirtDrop = (1 - Math.min(1, edgeFalloff * 2.4)) * -6.5;
     const y = hNorm * height + skirtDrop;
     pos.setY(i, y);
+  }
 
-    const elev = Math.min(1, Math.max(0, y) / Math.max(0.1, height * 0.82));
+  geo.computeVertexNormals();
+  const norm = geo.attributes.normal as THREE.BufferAttribute;
+
+  for (let i = 0; i < pos.count; i++) {
+    const y = pos.getY(i);
+    const ny = Math.max(0, norm.getY(i));
+    const slope = 1 - ny; // 0 = flat terrace, 1 = sheer rock face
+    const elev = Math.min(1, Math.max(0, y) / Math.max(0.1, height * 0.78));
+
     if (snowy) {
-      if (elev < 0.45) {
-        tmp.copy(cBase).lerp(cMid, elev / 0.45);
+      if (elev < 0.42) {
+        tmp.copy(cBase).lerp(cMid, elev / 0.42);
       } else {
-        const snowMix = Math.min(1, (elev - 0.42) / 0.3);
+        const snowHold = Math.max(0, 1 - slope * 1.65);
+        const snowMix = Math.min(1, ((elev - 0.36) / 0.28) * (0.45 + snowHold * 0.55));
         tmp.copy(cMid).lerp(cTop, snowMix);
       }
+      if (slope > 0.34) {
+        tmp.lerp(cRock, Math.min(0.65, (slope - 0.34) * 1.4));
+      }
     } else {
-      tmp.copy(cBase).lerp(cMid, Math.min(1, elev * 1.3)).lerp(cTop, Math.max(0, elev - 0.55));
+      tmp.copy(cBase).lerp(cMid, Math.min(1, elev * 1.35)).lerp(cTop, Math.max(0, elev - 0.5));
+      if (slope > 0.3) {
+        tmp.lerp(cRock, Math.min(0.7, (slope - 0.3) * 1.6));
+      }
     }
     colors[i * 3] = tmp.r;
     colors[i * 3 + 1] = tmp.g;
@@ -2210,19 +2307,20 @@ export function createMountainRidgeGeometry(
   }
 
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  geo.computeVertexNormals();
   return geo;
 }
 
 export function createSandDuneGeometry(width: number, depth: number, height: number): THREE.BufferGeometry {
-  const geo = new THREE.PlaneGeometry(width, depth, 14, 10);
+  const geo = new THREE.PlaneGeometry(width, depth, 24, 18);
   geo.rotateX(-Math.PI / 2);
 
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const colors = new Float32Array(pos.count * 3);
-  const cShadow = new THREE.Color(0xb98242);
-  const cSunlit = new THREE.Color(0xebb96d);
+  const cShadow = new THREE.Color(0xb27b3c);
+  const cMid = new THREE.Color(0xd7a057);
+  const cSunlit = new THREE.Color(0xf0c274);
   const tmp = new THREE.Color();
+  const seed = width * 0.27 + depth * 0.11;
 
   for (let i = 0; i < pos.count; i++) {
     const vx = pos.getX(i);
@@ -2231,16 +2329,27 @@ export function createSandDuneGeometry(width: number, depth: number, height: num
     const nz = vz / (depth * 0.5);
     const envelope = Math.max(0, 1 - Math.min(1, nx * nx * 0.9 + nz * nz * 0.9));
 
-    // Crescent barchan ridge crest with asymmetric windward vs slip face
-    const crestCurve = nx - 0.25 * (nz * nz);
-    const slope = crestCurve < 0 ? Math.max(0, 1 + crestCurve * 1.1) : Math.max(0, 1 - crestCurve * 2.3);
-    const ripple = Math.sin(nx * 14 + nz * 4) * 0.04;
+    // Domain-warped crescent barchan ridge crest with asymmetric windward vs slip face
+    const warp = fbmNoise2D(nx * 1.7 + seed, nz * 1.7 - seed, 3) * 0.22;
+    const undulation = fbmNoise2D(nx * 2.4 - seed, nz * 2.4 + seed, 3) * 0.14;
+    const crestCurve = nx + warp - 0.28 * (nz * nz);
+    const slope = crestCurve < 0 ? Math.max(0, 1 + crestCurve * 1.05) : Math.max(0, 1 - crestCurve * 2.35);
+
+    // Fine wind-sculpted ripples aligned perpendicular to prevailing breeze
+    const ripplePhase = (nx * 16 + nz * 4.5) + valueNoise2D(nx * 6 + seed, nz * 6) * 2.4;
+    const ripple = (Math.sin(ripplePhase) * 0.028 + (valueNoise2D(nx * 9 - seed, nz * 9 + seed) - 0.5) * 0.03);
     const skirtDrop = (1 - Math.min(1, envelope * 2.4)) * -3.5;
-    const y = Math.pow(envelope, 0.7) * Math.max(0, slope + ripple) * height + skirtDrop;
+    const y = Math.pow(envelope, 0.72) * Math.max(0, slope + undulation + ripple) * height + skirtDrop;
     pos.setY(i, y);
 
-    const shadeMix = crestCurve < 0 ? 0.72 + slope * 0.28 : 0.18 + slope * 0.45;
-    tmp.copy(cShadow).lerp(cSunlit, Math.max(0, Math.min(1, shadeMix)));
+    const shadeMix = crestCurve < 0 ? 0.65 + slope * 0.35 : 0.12 + slope * 0.48;
+    const rippleTint = ripple * 3.0;
+    const t = Math.max(0, Math.min(1, shadeMix + rippleTint));
+    if (t < 0.5) {
+      tmp.copy(cShadow).lerp(cMid, t * 2);
+    } else {
+      tmp.copy(cMid).lerp(cSunlit, (t - 0.5) * 2);
+    }
     colors[i * 3] = tmp.r;
     colors[i * 3 + 1] = tmp.g;
     colors[i * 3 + 2] = tmp.b;
@@ -2273,6 +2382,496 @@ let cachedDunePropGeo: THREE.BufferGeometry | null = null;
 let cachedPeakMainGeo: THREE.BufferGeometry | null = null;
 let cachedPeakShoulderGeo: THREE.BufferGeometry | null = null;
 
+/** Sweeps a circular cross-section along a CatmullRomCurve3 with smooth tapering and optional organic bark ridges. */
+function createTaperedTubeGeometry(
+  curve: THREE.CatmullRomCurve3,
+  tubularSegs: number,
+  rStart: number,
+  rEnd: number,
+  radialSegs: number,
+  barkNoise = 0
+): THREE.BufferGeometry {
+  const frames = curve.computeFrenetFrames(tubularSegs, false);
+  const vertCount = (tubularSegs + 1) * (radialSegs + 1);
+  const positions = new Float32Array(vertCount * 3);
+  const uvs = new Float32Array(vertCount * 2);
+  const indices: number[] = [];
+  const p = new THREE.Vector3();
+  const n = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  const v = new THREE.Vector3();
+
+  for (let i = 0; i <= tubularSegs; i++) {
+    const t = i / tubularSegs;
+    curve.getPointAt(t, p);
+    n.copy(frames.normals[i]);
+    b.copy(frames.binormals[i]);
+    // Root flare near base (t < 0.22) + smooth taper along height
+    const flare = barkNoise > 0 ? Math.pow(Math.max(0, 1 - t * 4.2), 2) * 0.42 : 0;
+    const baseR = THREE.MathUtils.lerp(rStart, rEnd, Math.pow(t, 0.88)) * (1 + flare);
+
+    for (let j = 0; j <= radialSegs; j++) {
+      const s = j / radialSegs;
+      const theta = s * Math.PI * 2;
+      const cos = Math.cos(theta);
+      const sin = Math.sin(theta);
+      const buttress = barkNoise > 0 ? Math.sin(theta * 5 + t * 2.2) * flare * 0.28 : 0;
+      const wobble = barkNoise > 0 ? fbmNoise2D(cos * 1.8 + t * 3.1, sin * 1.8 - t * 2.4, 2) * barkNoise : 0;
+      const r = Math.max(0.015, baseR * (1 + buttress + wobble));
+      v.copy(p).addScaledVector(n, cos * r).addScaledVector(b, sin * r);
+      const idx = i * (radialSegs + 1) + j;
+      positions[idx * 3] = v.x;
+      positions[idx * 3 + 1] = v.y;
+      positions[idx * 3 + 2] = v.z;
+      uvs[idx * 2] = s;
+      uvs[idx * 2 + 1] = t;
+    }
+  }
+
+  for (let i = 0; i < tubularSegs; i++) {
+    for (let j = 0; j < radialSegs; j++) {
+      const a = i * (radialSegs + 1) + j;
+      const c = (i + 1) * (radialSegs + 1) + j;
+      const d = (i + 1) * (radialSegs + 1) + (j + 1);
+      const e = i * (radialSegs + 1) + (j + 1);
+      indices.push(a, c, e, c, d, e);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+const cachedBoulderGeos: THREE.BufferGeometry[] = [];
+function getDisplacedBoulderGeo(variant: number): THREE.BufferGeometry {
+  if (cachedBoulderGeos[variant]) return cachedBoulderGeos[variant];
+  const geo = new THREE.IcosahedronGeometry(0.88, 2);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const seed = variant * 13.7 + 4.2;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const len = Math.hypot(x, y, z) || 1;
+    const nx = x / len;
+    const ny = y / len;
+    const nz = z / len;
+    const n1 = fbmNoise2D(nx * 1.9 + seed, nz * 1.9 + ny * 1.3, 3);
+    const n2 = ridgedNoise2D(nx * 2.8 - seed, ny * 2.5 + nz * 1.7, 2);
+    const disp = 0.78 + n1 * 0.24 + (n2 - 0.4) * 0.18;
+    // Slightly flatten underside so rocks seat firmly on riverbanks & terrain
+    const flatY = ny < -0.25 ? ny * 0.58 : ny * 0.84;
+    pos.setXYZ(i, nx * disp * 1.18, flatY * disp, nz * disp * 1.04);
+  }
+  geo.computeVertexNormals();
+  cachedBoulderGeos[variant] = geo;
+  return geo;
+}
+
+let cachedTreeTrunkGeo: THREE.BufferGeometry | null = null;
+let cachedTreeLimbGeos: THREE.BufferGeometry[] | null = null;
+let cachedGnarledTrunkGeo: THREE.BufferGeometry | null = null;
+function getTreeTrunkGeo(): THREE.BufferGeometry {
+  if (cachedTreeTrunkGeo) return cachedTreeTrunkGeo;
+  const curve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, -1.25, 0),
+    new THREE.Vector3(0.06, 0.2, 0.04),
+    new THREE.Vector3(-0.08, 1.85, -0.05),
+    new THREE.Vector3(0.04, 3.55, 0.02),
+  ]);
+  cachedTreeTrunkGeo = createTaperedTubeGeometry(curve, 12, 0.46, 0.19, 10, 0.16);
+  return cachedTreeTrunkGeo;
+}
+
+function getTreeLimbGeos(): THREE.BufferGeometry[] {
+  if (cachedTreeLimbGeos) return cachedTreeLimbGeos;
+  const paths = [
+    [new THREE.Vector3(0.0, 2.5, 0.0), new THREE.Vector3(-0.55, 3.15, 0.2), new THREE.Vector3(-1.25, 3.9, 0.42)],
+    [new THREE.Vector3(0.02, 2.65, 0.0), new THREE.Vector3(0.58, 3.28, -0.18), new THREE.Vector3(1.22, 4.02, -0.38)],
+    [new THREE.Vector3(0.0, 2.95, 0.02), new THREE.Vector3(0.14, 3.72, 0.42), new THREE.Vector3(0.28, 4.55, 0.55)],
+  ];
+  cachedTreeLimbGeos = paths.map((pts) =>
+    createTaperedTubeGeometry(new THREE.CatmullRomCurve3(pts), 8, 0.17, 0.065, 7, 0.08)
+  );
+  return cachedTreeLimbGeos;
+}
+
+function getGnarledTrunkGeo(): THREE.BufferGeometry {
+  if (cachedGnarledTrunkGeo) return cachedGnarledTrunkGeo;
+  const curve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, -1.2, 0),
+    new THREE.Vector3(-0.14, 0.35, 0.08),
+    new THREE.Vector3(0.18, 1.85, -0.12),
+    new THREE.Vector3(-0.08, 3.3, 0.06),
+  ]);
+  cachedGnarledTrunkGeo = createTaperedTubeGeometry(curve, 12, 0.42, 0.17, 10, 0.18);
+  return cachedGnarledTrunkGeo;
+}
+
+let cachedGuardrailWBeamGeo: THREE.BufferGeometry | null = null;
+function getGuardrailWBeamGeo(): THREE.BufferGeometry {
+  if (cachedGuardrailWBeamGeo) return cachedGuardrailWBeamGeo;
+  // Authentic corrugated highway W-beam cross-section extruded 13.4m along Z
+  const s = new THREE.Shape();
+  s.moveTo(-0.03, -0.19);
+  s.lineTo(0.075, -0.12);
+  s.lineTo(0.075, -0.05);
+  s.lineTo(-0.015, 0.0);
+  s.lineTo(0.075, 0.05);
+  s.lineTo(0.075, 0.12);
+  s.lineTo(-0.03, 0.19);
+  s.lineTo(-0.06, 0.17);
+  s.lineTo(0.04, 0.105);
+  s.lineTo(0.04, 0.06);
+  s.lineTo(-0.055, 0.0);
+  s.lineTo(0.04, -0.06);
+  s.lineTo(0.04, -0.105);
+  s.lineTo(-0.06, -0.17);
+  s.closePath();
+  const geo = new THREE.ExtrudeGeometry(s, { depth: 13.4, bevelEnabled: false, steps: 1 });
+  geo.translate(0, 0, -6.7);
+  geo.computeVertexNormals();
+  cachedGuardrailWBeamGeo = geo;
+  return geo;
+}
+
+let cachedFountainBasinGeo: THREE.BufferGeometry | null = null;
+let cachedFountainPedestalGeo: THREE.BufferGeometry | null = null;
+let cachedFountainBowlGeo: THREE.BufferGeometry | null = null;
+function getFountainBasinGeo(): THREE.BufferGeometry {
+  if (cachedFountainBasinGeo) return cachedFountainBasinGeo;
+  const pts = [
+    new THREE.Vector2(0, -1.4),
+    new THREE.Vector2(3.05, -1.4),
+    new THREE.Vector2(2.95, 0.15),
+    new THREE.Vector2(2.75, 0.35),
+    new THREE.Vector2(2.82, 0.72),
+    new THREE.Vector2(2.68, 0.86),
+    new THREE.Vector2(2.42, 0.86),
+    new THREE.Vector2(2.38, 0.52),
+    new THREE.Vector2(0, 0.5),
+  ];
+  cachedFountainBasinGeo = new THREE.LatheGeometry(pts, 24);
+  return cachedFountainBasinGeo;
+}
+function getFountainPedestalGeo(): THREE.BufferGeometry {
+  if (cachedFountainPedestalGeo) return cachedFountainPedestalGeo;
+  const pts = [
+    new THREE.Vector2(0.0, 0.45),
+    new THREE.Vector2(0.72, 0.45),
+    new THREE.Vector2(0.58, 0.72),
+    new THREE.Vector2(0.36, 1.05),
+    new THREE.Vector2(0.46, 1.32),
+    new THREE.Vector2(0.3, 1.56),
+    new THREE.Vector2(0.55, 1.72),
+    new THREE.Vector2(0.28, 1.84),
+    new THREE.Vector2(0.18, 2.38),
+    new THREE.Vector2(0.32, 2.48),
+    new THREE.Vector2(0.08, 2.58),
+    new THREE.Vector2(0.0, 2.58),
+  ];
+  cachedFountainPedestalGeo = new THREE.LatheGeometry(pts, 20);
+  return cachedFountainPedestalGeo;
+}
+function getFountainBowlGeo(): THREE.BufferGeometry {
+  if (cachedFountainBowlGeo) return cachedFountainBowlGeo;
+  const pts = [
+    new THREE.Vector2(0.0, 1.55),
+    new THREE.Vector2(0.46, 1.55),
+    new THREE.Vector2(0.95, 1.72),
+    new THREE.Vector2(1.26, 1.94),
+    new THREE.Vector2(1.32, 2.02),
+    new THREE.Vector2(1.2, 2.04),
+    new THREE.Vector2(0.88, 1.82),
+    new THREE.Vector2(0.25, 1.7),
+    new THREE.Vector2(0.0, 1.7),
+  ];
+  cachedFountainBowlGeo = new THREE.LatheGeometry(pts, 24);
+  return cachedFountainBowlGeo;
+}
+
+let cachedCactusStemGeo: THREE.BufferGeometry | null = null;
+let cachedCactusArmGeos: THREE.BufferGeometry[] | null = null;
+function getCactusStemGeo(): THREE.BufferGeometry {
+  if (cachedCactusStemGeo) return cachedCactusStemGeo;
+  const segR = 18;
+  const segH = 12;
+  const geo = new THREE.CylinderGeometry(0.22, 0.28, 3.8, segR, segH);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const r = Math.hypot(x, z);
+    if (r < 0.001) continue;
+    const ang = Math.atan2(z, x);
+    // 9 fluted desert saguaro ribs + rounded crown tip
+    const tTop = Math.max(0, (y - 1.35) / 0.55);
+    const crownScale = tTop > 0 ? Math.cos(Math.min(1, tTop) * Math.PI * 0.45) : 1;
+    const rib = 1 + Math.sin(ang * 9) * 0.14 * crownScale;
+    pos.setXYZ(i, x * rib * crownScale, y, z * rib * crownScale);
+  }
+  geo.computeVertexNormals();
+  cachedCactusStemGeo = geo;
+  return geo;
+}
+function getCactusArmGeos(): THREE.BufferGeometry[] {
+  if (cachedCactusArmGeos) return cachedCactusArmGeos;
+  const leftCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.14, 1.15, 0),
+    new THREE.Vector3(-0.56, 1.24, 0.02),
+    new THREE.Vector3(-0.68, 1.62, 0.03),
+    new THREE.Vector3(-0.64, 2.25, 0),
+  ]);
+  const rightCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0.14, 1.4, 0),
+    new THREE.Vector3(0.54, 1.5, -0.02),
+    new THREE.Vector3(0.66, 1.92, 0),
+    new THREE.Vector3(0.62, 2.65, 0.02),
+  ]);
+  cachedCactusArmGeos = [
+    createTaperedTubeGeometry(leftCurve, 10, 0.15, 0.11, 8, 0.06),
+    createTaperedTubeGeometry(rightCurve, 10, 0.14, 0.105, 8, 0.06),
+  ];
+  return cachedCactusArmGeos;
+}
+
+let cachedLighthouseShaftGeo: THREE.BufferGeometry | null = null;
+let cachedLighthouseGalleryGeo: THREE.BufferGeometry | null = null;
+let cachedLighthouseDomeGeo: THREE.BufferGeometry | null = null;
+function getLighthouseGalleryGeo(): THREE.BufferGeometry {
+  if (cachedLighthouseGalleryGeo) return cachedLighthouseGalleryGeo;
+  const pts = [
+    new THREE.Vector2(1.1, 14.9),
+    new THREE.Vector2(1.38, 15.15),
+    new THREE.Vector2(1.92, 15.55),
+    new THREE.Vector2(1.95, 15.88),
+    new THREE.Vector2(1.22, 15.88),
+    new THREE.Vector2(1.1, 15.8),
+  ];
+  cachedLighthouseGalleryGeo = new THREE.LatheGeometry(pts, 20);
+  return cachedLighthouseGalleryGeo;
+}
+function getLighthouseDomeGeo(): THREE.BufferGeometry {
+  if (cachedLighthouseDomeGeo) return cachedLighthouseDomeGeo;
+  const pts = [
+    new THREE.Vector2(1.42, 17.65),
+    new THREE.Vector2(1.36, 17.95),
+    new THREE.Vector2(1.1, 18.55),
+    new THREE.Vector2(0.65, 19.05),
+    new THREE.Vector2(0.18, 19.35),
+    new THREE.Vector2(0.06, 19.95),
+    new THREE.Vector2(0.0, 20.05),
+  ];
+  cachedLighthouseDomeGeo = new THREE.LatheGeometry(pts, 20);
+  return cachedLighthouseDomeGeo;
+}
+function getLighthouseShaftGeo(): THREE.BufferGeometry {
+  if (cachedLighthouseShaftGeo) return cachedLighthouseShaftGeo;
+  const pts = [
+    new THREE.Vector2(2.75, 0.0),
+    new THREE.Vector2(2.35, 3.8),
+    new THREE.Vector2(2.0, 7.8),
+    new THREE.Vector2(1.66, 11.8),
+    new THREE.Vector2(1.38, 15.2),
+  ];
+  cachedLighthouseShaftGeo = new THREE.LatheGeometry(pts, 20);
+  return cachedLighthouseShaftGeo;
+}
+
+let cachedTempleShikharaGeo: THREE.BufferGeometry | null = null;
+let cachedTempleAmalakaGeo: THREE.BufferGeometry | null = null;
+let cachedTempleKalashGeo: THREE.BufferGeometry | null = null;
+let cachedTemplePillarGeo: THREE.BufferGeometry | null = null;
+let cachedTempleToranaGeo: THREE.BufferGeometry | null = null;
+function getTempleShikharaGeo(): THREE.BufferGeometry {
+  if (cachedTempleShikharaGeo) return cachedTempleShikharaGeo;
+  // Curved parabolic Nagara Shikhara tower with sculpted vertical ratha ribs
+  const radialSegs = 28;
+  const heightSegs = 16;
+  const height = 7.4;
+  const geo = new THREE.CylinderGeometry(0.85, 3.45, height, radialSegs, heightSegs);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    if (Math.hypot(x, z) < 0.001) continue;
+    const t = THREE.MathUtils.clamp((y + height * 0.5) / height, 0, 1); // 0 base -> 1 apex
+    const ang = Math.atan2(z, x);
+    // Square-ish stepped Nagara plan blended smoothly via superellipse
+    const superBase = Math.max(
+      1e-6,
+      Math.pow(Math.abs(Math.cos(ang)), 3.2) + Math.pow(Math.abs(Math.sin(ang)), 3.2)
+    );
+    const superR = Math.pow(superBase, -1 / 3.2);
+    const curveTaper = THREE.MathUtils.lerp(1.0, 0.28, Math.pow(t, 1.38));
+    const ratha = 1 + Math.abs(Math.cos(ang * 4)) * 0.14;
+    const bhumiBand = 1 + Math.sin(t * Math.PI * 10) * 0.045;
+    const baseR = 3.25 * curveTaper * superR * ratha * bhumiBand;
+    pos.setXYZ(i, Math.cos(ang) * baseR, y, Math.sin(ang) * baseR);
+  }
+  geo.computeVertexNormals();
+  cachedTempleShikharaGeo = geo;
+  return cachedTempleShikharaGeo;
+}
+function getTempleAmalakaGeo(): THREE.BufferGeometry {
+  if (cachedTempleAmalakaGeo) return cachedTempleAmalakaGeo;
+  const geo = new THREE.TorusGeometry(0.95, 0.34, 10, 24);
+  geo.rotateX(Math.PI / 2);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const ang = Math.atan2(z, x);
+    const flute = 1 + Math.sin(ang * 16) * 0.1;
+    pos.setXYZ(i, x * flute, y * 0.85, z * flute);
+  }
+  geo.computeVertexNormals();
+  cachedTempleAmalakaGeo = geo;
+  return geo;
+}
+function getTempleKalashGeo(): THREE.BufferGeometry {
+  if (cachedTempleKalashGeo) return cachedTempleKalashGeo;
+  const pts = [
+    new THREE.Vector2(0.0, 0.0),
+    new THREE.Vector2(0.45, 0.0),
+    new THREE.Vector2(0.26, 0.16),
+    new THREE.Vector2(0.56, 0.45),
+    new THREE.Vector2(0.48, 0.72),
+    new THREE.Vector2(0.22, 0.92),
+    new THREE.Vector2(0.32, 1.05),
+    new THREE.Vector2(0.12, 1.32),
+    new THREE.Vector2(0.04, 2.05),
+    new THREE.Vector2(0.0, 2.15),
+  ];
+  cachedTempleKalashGeo = new THREE.LatheGeometry(pts, 18);
+  return cachedTempleKalashGeo;
+}
+function getTemplePillarGeo(): THREE.BufferGeometry {
+  if (cachedTemplePillarGeo) return cachedTemplePillarGeo;
+  const pts = [
+    new THREE.Vector2(0.0, 0.0),
+    new THREE.Vector2(0.44, 0.0),
+    new THREE.Vector2(0.44, 0.36),
+    new THREE.Vector2(0.3, 0.56),
+    new THREE.Vector2(0.26, 2.45),
+    new THREE.Vector2(0.38, 2.7),
+    new THREE.Vector2(0.28, 2.95),
+    new THREE.Vector2(0.46, 3.2),
+    new THREE.Vector2(0.46, 3.45),
+    new THREE.Vector2(0.0, 3.45),
+  ];
+  cachedTemplePillarGeo = new THREE.LatheGeometry(pts, 14);
+  return cachedTemplePillarGeo;
+}
+function getTempleToranaGeo(): THREE.BufferGeometry {
+  if (cachedTempleToranaGeo) return cachedTempleToranaGeo;
+  const s = new THREE.Shape();
+  s.moveTo(-2.7, 0);
+  s.lineTo(-2.7, 3.7);
+  s.quadraticCurveTo(-2.4, 4.35, 0, 4.65);
+  s.quadraticCurveTo(2.4, 4.35, 2.7, 3.7);
+  s.lineTo(2.7, 0);
+  s.lineTo(1.75, 0);
+  s.lineTo(1.75, 2.15);
+  s.absarc(0, 2.15, 1.75, 0, Math.PI, false);
+  s.lineTo(-1.75, 0);
+  s.closePath();
+  const geo = new THREE.ExtrudeGeometry(s, {
+    depth: 0.72,
+    bevelEnabled: true,
+    bevelThickness: 0.08,
+    bevelSize: 0.08,
+    bevelSegments: 2,
+  });
+  geo.translate(0, 0, -0.36);
+  cachedTempleToranaGeo = geo;
+  return geo;
+}
+
+let cachedFinishArchGeo: THREE.BufferGeometry | null = null;
+function getFinishArchGeo(): THREE.BufferGeometry {
+  if (cachedFinishArchGeo) return cachedFinishArchGeo;
+  const s = new THREE.Shape();
+  s.moveTo(-10.8, -1.8);
+  s.lineTo(-10.8, 6.2);
+  s.quadraticCurveTo(-10.6, 8.6, -7.8, 8.8);
+  s.lineTo(7.8, 8.8);
+  s.quadraticCurveTo(10.6, 8.6, 10.8, 6.2);
+  s.lineTo(10.8, -1.8);
+  s.lineTo(9.35, -1.8);
+  s.lineTo(9.35, 5.2);
+  s.quadraticCurveTo(9.2, 7.15, 7.2, 7.3);
+  s.lineTo(-7.2, 7.3);
+  s.quadraticCurveTo(-9.2, 7.15, -9.35, 5.2);
+  s.lineTo(-9.35, -1.8);
+  s.closePath();
+  const geo = new THREE.ExtrudeGeometry(s, {
+    depth: 0.78,
+    bevelEnabled: true,
+    bevelThickness: 0.1,
+    bevelSize: 0.1,
+    bevelSegments: 2,
+  });
+  geo.translate(0, 0, -0.39);
+  cachedFinishArchGeo = geo;
+  return geo;
+}
+
+let cachedTeaHedgeGeo: THREE.BufferGeometry | null = null;
+function getTeaHedgeGeo(): THREE.BufferGeometry {
+  if (cachedTeaHedgeGeo) return cachedTeaHedgeGeo;
+  const s = new THREE.Shape();
+  s.moveTo(-2.85, -1.1);
+  s.lineTo(-2.85, 0.3);
+  s.quadraticCurveTo(-2.6, 1.15, -1.45, 1.24);
+  s.quadraticCurveTo(0, 1.38, 1.45, 1.24);
+  s.quadraticCurveTo(2.6, 1.15, 2.85, 0.3);
+  s.lineTo(2.85, -1.1);
+  s.closePath();
+  const geo = new THREE.ExtrudeGeometry(s, {
+    depth: 13.4,
+    bevelEnabled: true,
+    bevelThickness: 0.18,
+    bevelSize: 0.12,
+    bevelSegments: 2,
+  });
+  geo.translate(0, 0, -6.7);
+  cachedTeaHedgeGeo = geo;
+  return geo;
+}
+
+let cachedGhatCliffGeo: THREE.BufferGeometry | null = null;
+function getGhatCliffGeo(): THREE.BufferGeometry {
+  if (cachedGhatCliffGeo) return cachedGhatCliffGeo;
+  const geo = new THREE.BoxGeometry(7.6, 18.2, 13.6, 6, 14, 10);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    // Displace primarily the road-facing (+X) cliff wall with sedimentary strata + ridged crags
+    if (x > 1.8) {
+      const strata = Math.sin(y * 1.15 + z * 0.18) * 0.48;
+      const crag = (ridgedNoise2D(z * 0.32 + 5.1, y * 0.24 + 2.7, 3) - 0.35) * 1.85;
+      const overhang = fbmNoise2D(z * 0.2, y * 0.14 - 4.3, 2) * 0.85;
+      pos.setX(i, x + strata + crag + overhang);
+    }
+    if (y > 8.2) {
+      pos.setY(i, y + fbmNoise2D(x * 0.35, z * 0.28 + 9.2, 2) * 1.25);
+    }
+  }
+  geo.computeVertexNormals();
+  cachedGhatCliffGeo = geo;
+  return geo;
+}
+
 export function buildRoadsideProp(kind: PropKind, textures: ProceduralTextureSet): PropRig {
   const root = new THREE.Group();
   const emissiveMats: THREE.MeshStandardMaterial[] = [];
@@ -2281,24 +2880,14 @@ export function buildRoadsideProp(kind: PropKind, textures: ProceduralTextureSet
 
   if (kind === 'tree') {
     const barkMat = new THREE.MeshStandardMaterial({ color: 0x4b3621, roughness: 0.94 });
-    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.48, 4.7, 8), barkMat);
-    trunk.position.y = 0.95;
+    const trunk = new THREE.Mesh(getTreeTrunkGeo(), barkMat);
     trunk.castShadow = true;
-    const rootFlare = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.78, 0.9, 8), barkMat);
-    rootFlare.position.y = -0.35;
-    root.add(trunk, rootFlare);
+    root.add(trunk);
 
-    // Forked primary limbs
-    const limbOffsets: [number, number, number, number][] = [
-      [-0.55, 3.35, 0.25, 0.48],
-      [0.58, 3.45, -0.2, -0.45],
-      [0.12, 3.55, 0.55, 0.25],
-    ];
-    limbOffsets.forEach(([lx, ly, lz, rz]) => {
-      const limb = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.16, 1.8, 6), barkMat);
-      limb.position.set(lx, ly, lz);
-      limb.rotation.z = rz;
-      limb.rotation.x = lz * 0.6;
+    // Curved tapered primary limbs swept along CatmullRomCurve3 paths
+    getTreeLimbGeos().forEach((limbGeo) => {
+      const limb = new THREE.Mesh(limbGeo, barkMat);
+      limb.castShadow = true;
       root.add(limb);
     });
 
@@ -2402,8 +2991,9 @@ export function buildRoadsideProp(kind: PropKind, textures: ProceduralTextureSet
       post.position.set(0, -0.15, pz);
       root.add(post);
     }
-    const beam = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.3, 13.4), steelMat);
-    beam.position.set(0.06, 0.68, 0);
+    const beam = new THREE.Mesh(getGuardrailWBeamGeo(), steelMat);
+    beam.position.set(0.08, 0.68, 0);
+    beam.castShadow = true;
     const lowerCurb = new THREE.Mesh(
       new THREE.BoxGeometry(0.24, 0.85, 13.4),
       new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.88 })
@@ -2750,19 +3340,18 @@ export function buildRoadsideProp(kind: PropKind, textures: ProceduralTextureSet
     const dune = new THREE.Mesh(cachedDunePropGeo, duneMat);
     root.add(dune);
   } else if (kind === 'cactus') {
-    const cacMat = new THREE.MeshStandardMaterial({ color: 0x4d7c0f, roughness: 0.85 });
-    const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.26, 3.6, 8), cacMat);
+    const cacMat = new THREE.MeshStandardMaterial({ color: 0x4d7c0f, roughness: 0.84 });
+    const stem = new THREE.Mesh(getCactusStemGeo(), cacMat);
     stem.position.y = 0.7;
     stem.castShadow = true;
-    const armL = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.14, 1.0, 7), cacMat);
-    armL.position.set(-0.38, 1.55, 0);
-    armL.rotation.z = 0.5;
-    const armR = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.14, 0.9, 7), cacMat);
-    armR.position.set(0.36, 1.35, 0);
-    armR.rotation.z = -0.5;
+    const armGeos = getCactusArmGeos();
+    const armL = new THREE.Mesh(armGeos[0], cacMat);
+    armL.castShadow = true;
+    const armR = new THREE.Mesh(armGeos[1], cacMat);
+    armR.castShadow = true;
     root.add(stem, armL, armR);
   } else if (kind === 'fountain') {
-    const stoneMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.72 });
+    const stoneMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.7 });
     const poolMat = new THREE.MeshPhysicalMaterial({
       color: 0x0284c7,
       roughness: 0.12,
@@ -2775,29 +3364,34 @@ export function buildRoadsideProp(kind: PropKind, textures: ProceduralTextureSet
       opacity: 0.85,
     });
 
-    const basin = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 2.9, 2.1, 16), stoneMat);
-    basin.position.y = -0.4;
+    const basin = new THREE.Mesh(getFountainBasinGeo(), stoneMat);
     basin.castShadow = true;
-    const waterDisk = new THREE.Mesh(new THREE.CylinderGeometry(2.35, 2.35, 0.08, 16), poolMat);
+    basin.receiveShadow = true;
+    const waterDisk = new THREE.Mesh(new THREE.CylinderGeometry(2.4, 2.4, 0.08, 24), poolMat);
     waterDisk.position.y = 0.62;
-    const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.48, 1.65, 12), stoneMat);
-    pillar.position.y = 1.1;
-    const midBowl = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 0.55, 0.36, 14), stoneMat);
-    midBowl.position.y = 1.65;
+    const pillar = new THREE.Mesh(getFountainPedestalGeo(), stoneMat);
+    pillar.castShadow = true;
+    const midBowl = new THREE.Mesh(getFountainBowlGeo(), stoneMat);
+    midBowl.castShadow = true;
 
     root.add(basin, waterDisk, pillar, midBowl);
 
-    // Multi-stream animated fountain jets
-    const centerPlume = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.16, 1.7, 8), jetMat);
-    centerPlume.position.set(0, 2.55, 0);
+    // Multi-stream animated fountain jets with parabolic water arcs
+    const centerPlume = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.18, 1.5, 10), jetMat);
+    centerPlume.position.set(0, 3.25, 0);
     root.add(centerPlume);
     waterJets.push(centerPlume);
 
     for (let j = 0; j < 6; j++) {
       const ang = (j / 6) * Math.PI * 2;
-      const arc = new THREE.Mesh(new THREE.SphereGeometry(0.14, 7, 7), jetMat);
-      arc.scale.set(0.75, 2.4, 0.75);
-      arc.position.set(Math.cos(ang) * 1.1, 1.45, Math.sin(ang) * 1.1);
+      const dx = Math.cos(ang);
+      const dz = Math.sin(ang);
+      const arcCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(dx * 0.25, 2.35, dz * 0.25),
+        new THREE.Vector3(dx * 0.78, 2.65, dz * 0.78),
+        new THREE.Vector3(dx * 1.16, 1.88, dz * 1.16),
+      ]);
+      const arc = new THREE.Mesh(new THREE.TubeGeometry(arcCurve, 8, 0.045, 5, false), jetMat);
       root.add(arc);
       waterJets.push(arc);
     }
@@ -2807,8 +3401,8 @@ export function buildRoadsideProp(kind: PropKind, textures: ProceduralTextureSet
       emissive: 0x38bdf8,
       emissiveIntensity: 0.18,
     });
-    const ringGlow = new THREE.Mesh(new THREE.TorusGeometry(1.16, 0.05, 6, 16).rotateX(Math.PI / 2), fLightMat);
-    ringGlow.position.y = 1.82;
+    const ringGlow = new THREE.Mesh(new THREE.TorusGeometry(1.26, 0.05, 8, 24).rotateX(Math.PI / 2), fLightMat);
+    ringGlow.position.y = 1.98;
     emissiveMats.push(fLightMat);
     root.add(ringGlow);
   } else if (kind === 'beach_shack') {
@@ -2842,11 +3436,15 @@ export function buildRoadsideProp(kind: PropKind, textures: ProceduralTextureSet
     emissiveMats.push(lanternMat);
     root.add(deck, roof, umbrella, uPole, lantern);
   } else if (kind === 'river_rock') {
-    const rockMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.92 });
+    const rockMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.9, metalness: 0.04 });
     for (let r = 0; r < 3; r++) {
-      const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(0.7 + r * 0.25, 0), rockMat);
-      rock.position.set((r - 1) * 0.95, 0.12, (r % 2) * 0.45);
-      rock.scale.set(1.2, 0.85, 1.1);
+      const rock = new THREE.Mesh(getDisplacedBoulderGeo(r), rockMat);
+      const sc = 0.72 + r * 0.24;
+      rock.scale.set(sc * 1.15, sc * 0.88, sc);
+      rock.position.set((r - 1) * 1.05, 0.16, (r % 2) * 0.45);
+      rock.rotation.y = r * 1.9 + 0.4;
+      rock.castShadow = true;
+      rock.receiveShadow = true;
       root.add(rock);
     }
   } else if (kind === 'himalaya_peak') {
@@ -2968,7 +3566,7 @@ export function buildRoadsideProp(kind: PropKind, textures: ProceduralTextureSet
     }
     root.add(plinth, topBar);
   } else if (kind === 'finish_arch') {
-    const pillarMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, metalness: 0.65, roughness: 0.3 });
+    const pillarMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, metalness: 0.68, roughness: 0.28 });
     const accentMat = new THREE.MeshStandardMaterial({
       color: 0xf59e0b,
       emissive: 0xf59e0b,
@@ -2977,15 +3575,16 @@ export function buildRoadsideProp(kind: PropKind, textures: ProceduralTextureSet
     });
     emissiveMats.push(accentMat);
 
-    [-9.8, 9.8].forEach((px) => {
-      const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.8, 9.0, 0.8), pillarMat);
-      pillar.position.set(px, 2.7, 0);
-      pillar.castShadow = true;
-      const strip = new THREE.Mesh(new THREE.BoxGeometry(0.84, 5.2, 0.22), accentMat);
-      strip.position.set(px, 3.2, 0.32);
+    const archPortal = new THREE.Mesh(getFinishArchGeo(), pillarMat);
+    archPortal.castShadow = true;
+    root.add(archPortal);
+
+    [-10.05, 10.05].forEach((px) => {
+      const strip = new THREE.Mesh(new THREE.BoxGeometry(0.28, 5.8, 0.22), accentMat);
+      strip.position.set(px, 2.8, 0.44);
       const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.36, 10, 10), accentMat);
-      beacon.position.set(px, 7.45, 0);
-      root.add(pillar, strip, beacon);
+      beacon.position.set(px, 8.95, 0);
+      root.add(strip, beacon);
     });
 
     const fTex = getFinishBannerTexture();
@@ -2997,16 +3596,21 @@ export function buildRoadsideProp(kind: PropKind, textures: ProceduralTextureSet
       roughness: 0.35,
     });
     emissiveMats.push(bannerMat);
-    const header = new THREE.Mesh(new THREE.BoxGeometry(20.4, 2.35, 0.45), bannerMat);
-    header.position.set(0, 6.2, 0);
+    const header = new THREE.Mesh(new THREE.BoxGeometry(17.6, 2.15, 0.52), bannerMat);
+    header.position.set(0, 7.65, 0.14);
     root.add(header);
   } else if (kind === 'sakura_tree' || kind === 'autumn_tree') {
     const isSakura = kind === 'sakura_tree';
     const barkMat = new THREE.MeshStandardMaterial({ color: 0x452d1d, roughness: 0.92 });
-    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.42, 4.5, 8), barkMat);
-    trunk.position.y = 0.85;
+    const trunk = new THREE.Mesh(getGnarledTrunkGeo(), barkMat);
     trunk.castShadow = true;
     root.add(trunk);
+    getTreeLimbGeos().forEach((limbGeo) => {
+      const limb = new THREE.Mesh(limbGeo, barkMat);
+      limb.scale.setScalar(0.88);
+      limb.position.y = -0.25;
+      root.add(limb);
+    });
 
     const canopyTex = isSakura ? textures.sakuraBlossomTex : textures.autumnCanopyTex;
     const canopyMat = new THREE.MeshStandardMaterial({
@@ -3554,24 +4158,39 @@ export function buildRoadsideProp(kind: PropKind, textures: ProceduralTextureSet
       }
     }
   } else if (kind === 'lighthouse') {
-    const whiteMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.7 });
-    const redMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.65 });
+    const whiteMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.68 });
+    const redMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.62 });
+    const ironMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.78, roughness: 0.32 });
     const baseRock = new THREE.Mesh(
-      new THREE.CylinderGeometry(3.6, 4.9, 3.8, 14),
-      new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.92 })
+      getDisplacedBoulderGeo(2),
+      new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.94 })
     );
-    baseRock.position.y = -1.7;
+    baseRock.scale.set(4.1, 3.6, 4.1);
+    baseRock.position.y = -1.6;
     root.add(baseRock);
-    for (let s = 0; s < 4; s++) {
-      const rBot = 2.6 - s * 0.35;
-      const rTop = 2.25 - s * 0.35;
-      const seg = new THREE.Mesh(
-        new THREE.CylinderGeometry(rTop, rBot, 4.0, 14),
-        s % 2 === 0 ? whiteMat : redMat
-      );
-      seg.position.y = 2.0 + s * 4.0;
-      seg.castShadow = true;
-      root.add(seg);
+
+    // Concave-tapered masonry lighthouse shaft + painted warning bands
+    const tower = new THREE.Mesh(getLighthouseShaftGeo(), whiteMat);
+    tower.castShadow = true;
+    root.add(tower);
+    [
+      [5.8, 2.08, 2.34, 3.0],
+      [11.8, 1.57, 1.81, 2.8],
+    ].forEach(([by, rt, rb, bh]) => {
+      const band = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, bh, 20), redMat);
+      band.position.y = by;
+      root.add(band);
+    });
+
+    const gallery = new THREE.Mesh(getLighthouseGalleryGeo(), ironMat);
+    const rail = new THREE.Mesh(new THREE.TorusGeometry(1.9, 0.045, 6, 22).rotateX(Math.PI / 2), ironMat);
+    rail.position.y = 16.55;
+    const stanchionGeo = new THREE.CylinderGeometry(0.032, 0.032, 0.68, 6);
+    for (let p = 0; p < 8; p++) {
+      const a = (p / 8) * Math.PI * 2;
+      const post = new THREE.Mesh(stanchionGeo, ironMat);
+      post.position.set(Math.cos(a) * 1.9, 16.21, Math.sin(a) * 1.9);
+      root.add(post);
     }
     const lanternMat = new THREE.MeshStandardMaterial({
       color: 0xfef08a,
@@ -3579,23 +4198,23 @@ export function buildRoadsideProp(kind: PropKind, textures: ProceduralTextureSet
       emissiveIntensity: 2.0,
     });
     emissiveMats.push(lanternMat);
-    const lantern = new THREE.Mesh(new THREE.CylinderGeometry(1.0, 1.0, 1.8, 12), lanternMat);
-    lantern.position.y = 17.0;
-    const cap = new THREE.Mesh(new THREE.ConeGeometry(1.45, 1.6, 12), redMat);
-    cap.position.y = 18.6;
-    root.add(lantern, cap);
+    const lantern = new THREE.Mesh(new THREE.CylinderGeometry(1.12, 1.12, 1.85, 16), lanternMat);
+    lantern.position.y = 16.78;
+    const dome = new THREE.Mesh(getLighthouseDomeGeo(), redMat);
+    root.add(gallery, rail, lantern, dome);
   } else if (kind === 'tea_terrace') {
     const bushColors = [0x15803d, 0x16a34a, 0x22c55e];
     const earthMat = new THREE.MeshStandardMaterial({ color: 0x3f2e21, roughness: 0.95 });
     const baseSkirt = new THREE.Mesh(new THREE.BoxGeometry(20, 3.0, 13.4), earthMat);
     baseSkirt.position.set(6.8, -1.4, 0);
     root.add(baseSkirt);
+    const hedgeGeo = getTeaHedgeGeo();
     for (let step = 0; step < 4; step++) {
       const mat = new THREE.MeshStandardMaterial({
         color: bushColors[step % bushColors.length],
         roughness: 0.88,
       });
-      const hedge = new THREE.Mesh(new THREE.BoxGeometry(5.5, 2.2, 13.4), mat);
+      const hedge = new THREE.Mesh(hedgeGeo, mat);
       hedge.position.set(step * 4.4, 0.05 + step * 1.15, 0);
       hedge.castShadow = true;
       hedge.receiveShadow = true;
@@ -3624,48 +4243,60 @@ export function buildRoadsideProp(kind: PropKind, textures: ProceduralTextureSet
     }
     root.add(plot);
   } else if (kind === 'temple') {
-    const stoneMat = new THREE.MeshStandardMaterial({ map: textures.templeStone, roughness: 0.78 });
-    const goldMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, metalness: 0.82, roughness: 0.22 });
+    const stoneMat = new THREE.MeshStandardMaterial({
+      map: textures.templeStone,
+      normalMap: textures.stoneNormal,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      roughness: 0.78,
+    });
+    const goldMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, metalness: 0.85, roughness: 0.2 });
     const plinth = new THREE.Mesh(new THREE.BoxGeometry(11.8, 3.6, 11.8), stoneMat);
     plinth.position.y = -0.4;
     plinth.castShadow = true;
     const hall = new THREE.Mesh(new THREE.BoxGeometry(8.4, 3.6, 8.4), stoneMat);
     hall.position.y = 3.2;
     hall.castShadow = true;
-    root.add(plinth, hall);
-    // Stepped Shikhara spire tiers
-    for (let t = 0; t < 4; t++) {
-      const w = 6.2 - t * 1.25;
-      const tier = new THREE.Mesh(new THREE.BoxGeometry(w, 1.65, w), stoneMat);
-      tier.position.set(0, 5.8 + t * 1.55, 0);
-      tier.castShadow = true;
-      root.add(tier);
-    }
-    const kalash = new THREE.Mesh(new THREE.SphereGeometry(0.58, 10, 10), goldMat);
-    kalash.position.y = 11.75;
-    const finial = new THREE.Mesh(new THREE.ConeGeometry(0.24, 1.35, 8), goldMat);
-    finial.position.y = 12.65;
+    const cornice = new THREE.Mesh(new THREE.BoxGeometry(9.1, 0.45, 9.1), stoneMat);
+    cornice.position.y = 5.0;
+    root.add(plinth, hall, cornice);
+
+    // Curved parabolic Nagara Shikhara tower + fluted Amalaka wheel + Lathe Kalash finial
+    const shikhara = new THREE.Mesh(getTempleShikharaGeo(), stoneMat);
+    shikhara.position.y = 8.7;
+    shikhara.castShadow = true;
+    const amalaka = new THREE.Mesh(getTempleAmalakaGeo(), stoneMat);
+    amalaka.position.y = 12.65;
+    const kalash = new THREE.Mesh(getTempleKalashGeo(), goldMat);
+    kalash.position.y = 12.95;
     const flag = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.3, 0.7),
+      new THREE.PlaneGeometry(1.4, 0.72),
       new THREE.MeshStandardMaterial({ color: 0xf97316, side: THREE.DoubleSide })
     );
-    flag.position.set(0.65, 12.8, 0);
+    flag.position.set(0.7, 14.55, 0);
+
+    // Arched Torana mandapa gateway + carved lotus lathe pillars
+    const torana = new THREE.Mesh(getTempleToranaGeo(), stoneMat);
+    torana.position.set(0, 1.4, 4.75);
+    torana.castShadow = true;
+
     const diyaMat = new THREE.MeshStandardMaterial({
       color: 0xfef08a,
       emissive: 0xf97316,
       emissiveIntensity: 1.2,
     });
     emissiveMats.push(diyaMat);
-    [-2.4, 2.4].forEach((dx) => {
-      const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.34, 3.6, 8), stoneMat);
-      pillar.position.set(dx, 3.2, 4.6);
-      const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.26, 8, 8), diyaMat);
-      lamp.position.set(dx, 1.7, 5.2);
+    const pillarGeo = getTemplePillarGeo();
+    [-2.55, 2.55].forEach((dx) => {
+      const pillar = new THREE.Mesh(pillarGeo, stoneMat);
+      pillar.position.set(dx, 1.4, 5.55);
+      pillar.castShadow = true;
+      const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.24, 8, 8), diyaMat);
+      lamp.position.set(dx, 1.75, 5.95);
       root.add(pillar, lamp);
     });
-    root.add(kalash, finial, flag);
+    root.add(shikhara, amalaka, kalash, flag, torana);
   } else if (kind === 'ghat_retaining_wall') {
-    // Grounded Left-Side Mountain Ghat Rock Wall + Stone Parapet Curb facing highway shoulder (+X side faces road)
+    // Grounded Left-Side Mountain Ghat Stratified Rock Cliff + Masonry Parapet Curb facing highway (+X)
     const lowerWallMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.9 });
     const rockFaceMat = new THREE.MeshStandardMaterial({ color: 0x44403c, roughness: 0.96 });
     const mossSlopeMat = new THREE.MeshStandardMaterial({ color: 0x365314, roughness: 0.94 });
@@ -3680,23 +4311,16 @@ export function buildRoadsideProp(kind: PropKind, textures: ProceduralTextureSet
     const hazardStripe = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.36, 13.5), hazardMat);
     hazardStripe.position.set(1.22, 0.72, 0);
 
-    // Tall rugged cut-rock cliff backing wall behind the masonry curb (-X side extends deep into hillside)
-    const rockMass = new THREE.Mesh(new THREE.BoxGeometry(6.8, 17.5, 13.5), rockFaceMat);
-    rockMass.position.set(-2.9, 4.6, 0);
-    rockMass.castShadow = true;
-    rockMass.receiveShadow = true;
+    // Sculpted stratified cut-rock cliff mass displaced with horizontal strata + ridged fBM crags
+    const cliffMass = new THREE.Mesh(getGhatCliffGeo(), rockFaceMat);
+    cliffMass.position.set(-3.2, 5.0, 0);
+    cliffMass.castShadow = true;
+    cliffMass.receiveShadow = true;
 
-    // Stepped craggy boulders & mossy crest on cliff face so it looks natural, not a flat grey plank
-    const cragA = new THREE.Mesh(new THREE.BoxGeometry(2.6, 10.5, 6.9), rockFaceMat);
-    cragA.position.set(-0.6, 5.4, -3.1);
-    cragA.rotation.z = 0.08;
-    const cragB = new THREE.Mesh(new THREE.BoxGeometry(2.8, 12.2, 6.7), rockFaceMat);
-    cragB.position.set(-0.7, 6.0, 3.2);
-    cragB.rotation.z = -0.06;
     const mossCap = new THREE.Mesh(new THREE.BoxGeometry(7.2, 1.4, 13.5), mossSlopeMat);
-    mossCap.position.set(-3.1, 13.5, 0);
+    mossCap.position.set(-3.4, 14.0, 0);
 
-    root.add(curbBase, hazardStripe, rockMass, cragA, cragB, mossCap);
+    root.add(curbBase, hazardStripe, cliffMass, mossCap);
   }
 
   return { root, emissiveMats, waterJets, nightPoolMats };

@@ -1,4 +1,4 @@
-import { CheckCircle2, Music, Pause, Play, RotateCcw, Trophy, Upload, Wrench } from 'lucide-react';
+import { CheckCircle2, Music, Pause, Play, RotateCcw, Settings, Trophy, Upload, Wrench } from 'lucide-react';
 import { ChangeEvent, useRef } from 'react';
 import { UPGRADE_MAX_LEVEL, getRiderLevelInfo, getUpgradeCost } from '../game/constants';
 import { CustomMusicState } from '../game/customMusic';
@@ -13,6 +13,8 @@ interface PauseAndGameOverModalProps {
   onResume: () => void;
   onRestart: () => void;
   onGarage: (openShowroom?: boolean) => void;
+  onMainMenu: () => void;
+  onOpenSettings: () => void;
   onUploadMusic: (file: File) => void;
   onToggleMusicPlay: () => void;
   onChangeMusicVolume: (vol: number) => void;
@@ -29,6 +31,8 @@ export function PauseAndGameOverModal({
   onResume,
   onRestart,
   onGarage,
+  onMainMenu,
+  onOpenSettings,
   onUploadMusic,
   onToggleMusicPlay,
   onChangeMusicVolume,
@@ -85,7 +89,7 @@ export function PauseAndGameOverModal({
   };
 
   return (
-    <div className="fixed inset-0 z-20 flex items-center justify-center bg-slate-950/92 p-4 sm:p-6 overflow-y-auto">
+    <div className="fixed inset-0 z-20 flex items-center justify-center bg-slate-950/92 backdrop-blur-sm p-4 sm:p-6 overflow-y-auto select-none">
       <input
         ref={fileInputRef}
         type="file"
@@ -123,7 +127,14 @@ export function PauseAndGameOverModal({
             </div>
           </div>
           <div>
-            <div className="text-[11px] text-slate-400">Distance</div>
+            <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
+              <span>Distance</span>
+              {isNewBestDistance && !isPaused && (
+                <span className="bg-amber-500 text-slate-950 font-black text-[9px] px-1 py-0.2 uppercase tracking-wide">
+                  New Best!
+                </span>
+              )}
+            </div>
             <div className="mt-0.5 font-[family-name:var(--font-mono)] text-lg font-bold text-white tabular-nums">
               {distanceKm} km
             </div>
@@ -278,66 +289,73 @@ export function PauseAndGameOverModal({
         </div>
 
         {/* Actions */}
-        <div className="mt-5 flex flex-wrap items-center justify-end gap-3">
-          <button
-            type="button"
-            onClick={() => onGarage(false)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold border border-white/15 text-slate-200 hover:text-white transition-colors whitespace-nowrap shrink-0"
-          >
-            <span>Race Hub</span>
-          </button>
+        <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onMainMenu}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold border border-white/15 text-slate-200 hover:text-white transition-colors whitespace-nowrap shrink-0"
+            >
+              <span>Main Menu</span>
+            </button>
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold border border-white/15 text-slate-200 hover:text-white transition-colors whitespace-nowrap shrink-0"
+            >
+              <Settings className="h-3.5 w-3.5" />
+              <span>Settings</span>
+            </button>
+          </div>
 
-          <button
-            type="button"
-            onClick={() => onGarage(true)}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 ${
-              hasAffordableUpgrade && !isPaused
-                ? 'border-emerald-400/60 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
-                : 'border-white/15 text-slate-200 hover:text-white'
-            }`}
-          >
-            <Wrench className="h-3.5 w-3.5" />
-            <span>{hasAffordableUpgrade && !isPaused ? 'Upgrade in Showroom' : 'Garage & Showroom'}</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onGarage(false)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold border border-white/15 text-slate-200 hover:text-white transition-colors whitespace-nowrap shrink-0"
+            >
+              <span>Garage</span>
+            </button>
 
-          {isPaused ? (
-            <>
+            {isPaused ? (
+              <>
+                <button
+                  type="button"
+                  onClick={onRestart}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold border border-white/15 text-slate-200 hover:text-white transition-colors whitespace-nowrap shrink-0"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>Restart</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onResume}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-amber-500 hover:bg-amber-400 px-5 py-2 text-xs font-bold text-slate-950 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Play className="h-3.5 w-3.5 fill-current" />
+                  <span>Resume</span>
+                </button>
+              </>
+            ) : (
               <button
                 type="button"
                 onClick={onRestart}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-200 hover:text-white transition-colors whitespace-nowrap shrink-0"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                <span>Restart</span>
-              </button>
-              <button
-                type="button"
-                onClick={onResume}
                 className="inline-flex items-center gap-1.5 rounded-md bg-amber-500 hover:bg-amber-400 px-5 py-2 text-xs font-bold text-slate-950 transition-colors whitespace-nowrap shrink-0"
               >
-                <Play className="h-3.5 w-3.5 fill-current" />
-                <span>Resume</span>
+                {stageCleared ? (
+                  <>
+                    <Play className="h-3.5 w-3.5 fill-current" />
+                    <span>Next Stage ({records.careerStage})</span>
+                  </>
+                ) : (
+                  <>
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>Race Again</span>
+                  </>
+                )}
               </button>
-            </>
-          ) : (
-            <button
-              type="button"
-              onClick={onRestart}
-              className="inline-flex items-center gap-1.5 rounded-md bg-amber-500 hover:bg-amber-400 px-5 py-2 text-xs font-bold text-slate-950 transition-colors whitespace-nowrap shrink-0"
-            >
-              {stageCleared ? (
-                <>
-                  <Play className="h-3.5 w-3.5 fill-current" />
-                  <span>Next Stage ({records.careerStage})</span>
-                </>
-              ) : (
-                <>
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  <span>Race Again</span>
-                </>
-              )}
-            </button>
-          )}
+            )}
+          </div>
         </div>
       </div>
     </div>
