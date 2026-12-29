@@ -1,6 +1,162 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { ProceduralTextureSet } from './textures';
 import { BikeSpec } from './types';
+
+const gltfLoader = new GLTFLoader();
+
+function loadAndAttachGltfBike(leanGroup: THREE.Group, rig: BikeRig) {
+  gltfLoader.load(
+    '/models/bike.glb',
+    (gltf) => {
+      const model = gltf.scene;
+      const box = new THREE.Box3().setFromObject(model);
+      model.position.y -= box.min.y;
+      model.rotation.y = 0;
+
+      let fWheel: THREE.Object3D | null = null;
+      let rWheel: THREE.Object3D | null = null;
+      const extraPaintMats: THREE.MeshStandardMaterial[] = [];
+      const extraHeadlightMats: THREE.MeshStandardMaterial[] = [];
+      const extraTaillightMats: THREE.MeshStandardMaterial[] = [];
+
+      model.traverse((child) => {
+        const name = child.name.toLowerCase();
+        if (name.includes('wheel_front') || name.includes('front_wheel') || name === 'wheel_front') {
+          fWheel = child;
+        } else if (name.includes('wheel_rear') || name.includes('rear_wheel') || name === 'wheel_rear') {
+          rWheel = child;
+        }
+
+        const mesh = child as THREE.Mesh;
+        if (mesh.isMesh) {
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+        }
+        if (mesh.material) {
+          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          for (const m of mats) {
+            const matStd = m as THREE.MeshStandardMaterial;
+            if (!matStd) continue;
+            if (matStd.envMapIntensity !== undefined) matStd.envMapIntensity = 1.45;
+            if (matStd.emissiveIntensity !== undefined && matStd.emissiveIntensity > 2.0) {
+              matStd.emissiveIntensity = 2.0;
+            }
+            const matName = (matStd.name || '').toLowerCase();
+            if (matName.includes('fairing_pearl') || matName.includes('fairing_body')) {
+              matStd.color.copy(rig.paintMat.color);
+              extraPaintMats.push(matStd);
+            } else if (matName.includes('headlight')) {
+              extraHeadlightMats.push(matStd);
+            } else if (matName.includes('taillight')) {
+              extraTaillightMats.push(matStd);
+            }
+            matStd.needsUpdate = true;
+          }
+        }
+      });
+
+      const keepSet = new Set<THREE.Object3D | undefined>([
+        rig.riderGroup,
+        rig.beamCone,
+        rig.highBeamCone,
+        rig.headlightSpot,
+        rig.headlightSpot?.target,
+        rig.exhaustFlame,
+      ]);
+      for (let i = leanGroup.children.length - 1; i >= 0; i--) {
+        const ch = leanGroup.children[i];
+        if (!keepSet.has(ch)) {
+          leanGroup.remove(ch);
+        }
+      }
+      leanGroup.add(model);
+
+      if (fWheel) rig.frontWheel = fWheel;
+      if (rWheel) rig.rearWheel = rWheel;
+      rig.extraPaintMats = extraPaintMats;
+      rig.extraHeadlightMats = extraHeadlightMats;
+      rig.extraTaillightMats = extraTaillightMats;
+    },
+    undefined,
+    (error) => {
+      console.warn('Failed to load bike.glb, using procedural fallback:', error);
+    }
+  );
+}
+
+function loadAndAttachGltfRider(rig: BikeRig) {
+  gltfLoader.load(
+    '/models/rider.glb',
+    (gltf) => {
+      const model = gltf.scene;
+      model.rotation.y = 0;
+
+      let torsoNode: THREE.Object3D | null = null;
+      let helmetNode: THREE.Object3D | null = null;
+
+      model.traverse((child) => {
+        const name = child.name.toLowerCase();
+        if (name.includes('torso')) {
+          torsoNode = child;
+        } else if (name.includes('helmet')) {
+          helmetNode = child;
+        }
+
+        const mesh = child as THREE.Mesh;
+        if (mesh.isMesh) {
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+        }
+        if (mesh.material) {
+          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          for (const m of mats) {
+            const matStd = m as THREE.MeshStandardMaterial;
+            if (!matStd) continue;
+            if (matStd.envMapIntensity !== undefined) matStd.envMapIntensity = 1.25;
+            if (matStd.emissiveIntensity !== undefined && matStd.emissiveIntensity > 2.0) {
+              matStd.emissiveIntensity = 2.0;
+            }
+            matStd.needsUpdate = true;
+          }
+        }
+      });
+
+      const { riderGroup, riderTorsoPivot } = rig;
+      for (let i = riderGroup.children.length - 1; i >= 0; i--) {
+        const ch = riderGroup.children[i];
+        if (ch !== riderTorsoPivot) {
+          riderGroup.remove(ch);
+        }
+      }
+      while (riderTorsoPivot.children.length > 0) {
+        riderTorsoPivot.remove(riderTorsoPivot.children[0]);
+      }
+
+      const pivotX = 0;
+      const pivotY = 0.82;
+      const pivotZ = 0.26;
+      riderTorsoPivot.position.set(pivotX, pivotY, pivotZ);
+      riderTorsoPivot.rotation.set(0, 0, 0);
+
+      if (torsoNode) {
+        (torsoNode as THREE.Object3D).position.sub(new THREE.Vector3(pivotX, pivotY, pivotZ));
+        riderTorsoPivot.add(torsoNode);
+      }
+      if (helmetNode) {
+        (helmetNode as THREE.Object3D).position.sub(new THREE.Vector3(pivotX, pivotY, pivotZ));
+        riderTorsoPivot.add(helmetNode);
+      }
+
+      riderGroup.add(model);
+      rig.hasGltfRider = true;
+    },
+    undefined,
+    (error) => {
+      console.warn('Failed to load rider.glb, using procedural rider fallback:', error);
+    }
+  );
+}
 
 export interface BikeRig {
   root: THREE.Group;
@@ -11,6 +167,10 @@ export interface BikeRig {
   frontWheel: THREE.Object3D;
   rearWheel: THREE.Object3D;
   paintMat: THREE.MeshPhysicalMaterial;
+  extraPaintMats?: THREE.MeshStandardMaterial[];
+  extraHeadlightMats?: THREE.MeshStandardMaterial[];
+  extraTaillightMats?: THREE.MeshStandardMaterial[];
+  hasGltfRider?: boolean;
   dashMesh?: THREE.Mesh;
   headlightMat: THREE.MeshStandardMaterial;
   taillightMat: THREE.MeshStandardMaterial;
@@ -1007,7 +1167,7 @@ export function buildMotorcycleModel(
     root.add(rankSprite);
   }
 
-  return {
+  const rig: BikeRig = {
     root,
     leanGroup,
     steerGroup,
@@ -1029,6 +1189,13 @@ export function buildMotorcycleModel(
     rankCanvas,
     rankTexture,
   };
+
+  if (spec.id === 'superbike') {
+    loadAndAttachGltfBike(leanGroup, rig);
+    loadAndAttachGltfRider(rig);
+  }
+
+  return rig;
 }
 
 export function buildPlayerCarModel(
@@ -2150,7 +2317,12 @@ export type PropKind =
   | 'lighthouse_fort'
   | 'waterfall_cliff'
   | 'shikara_boat'
-  | 'city_skyline';
+  | 'city_skyline'
+  | 'airport_gantry'
+  | 'heritage_sign'
+  | 'parking_bay'
+  | 'boundary_wall'
+  | 'runway_lights';
 
 export interface PropRig {
   root: THREE.Group;
@@ -4980,6 +5152,153 @@ export function buildRoadsideProp(kind: PropKind, textures: ProceduralTextureSet
       midStrip.position.set(ts.x, ts.h * 0.62, ts.z);
       root.add(bldg, crownStrip, midStrip);
     });
+  } else if (kind === 'airport_gantry') {
+    const steelMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.72, roughness: 0.32 });
+    const postL = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.28, 9.6, 8), steelMat);
+    postL.position.set(-10.4, 2.8, 0);
+    const postR = postL.clone();
+    postR.position.x = 10.4;
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(21.6, 0.44, 0.44), steelMat);
+    beam.position.set(0, 7.2, 0);
+    const boardMat = new THREE.MeshStandardMaterial({
+      map: textures.airportGantrySign,
+      emissive: 0xffffff,
+      emissiveMap: textures.airportGantrySign,
+      emissiveIntensity: 0.25,
+      roughness: 0.35,
+    });
+    emissiveMats.push(boardMat);
+    const board = new THREE.Mesh(new THREE.BoxGeometry(10.8, 2.7, 0.18), [
+      steelMat,
+      steelMat,
+      steelMat,
+      steelMat,
+      boardMat,
+      steelMat,
+    ]);
+    board.position.set(0, 6.45, 0.22);
+    const strobeMat = new THREE.MeshStandardMaterial({
+      color: 0xfacc15,
+      emissive: 0xf59e0b,
+      emissiveIntensity: 1.4,
+    });
+    emissiveMats.push(strobeMat);
+    [-4.8, 4.8].forEach((bx) => {
+      const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.26, 8, 8), strobeMat);
+      lamp.position.set(bx, 8.0, 0.2);
+      root.add(lamp);
+    });
+    root.add(postL, postR, beam, board);
+  } else if (kind === 'heritage_sign') {
+    const postMat = new THREE.MeshStandardMaterial({ color: 0x78350f, metalness: 0.35, roughness: 0.55 });
+    const postL = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 5.2, 8), postMat);
+    postL.position.set(-1.7, 1.2, 0);
+    const postR = postL.clone();
+    postR.position.x = 1.7;
+    const boardMat = new THREE.MeshStandardMaterial({
+      map: textures.heritageSign,
+      emissive: 0xffffff,
+      emissiveMap: textures.heritageSign,
+      emissiveIntensity: 0.14,
+      roughness: 0.42,
+    });
+    emissiveMats.push(boardMat);
+    const board = new THREE.Mesh(new THREE.BoxGeometry(4.6, 2.2, 0.14), [
+      postMat,
+      postMat,
+      postMat,
+      postMat,
+      boardMat,
+      postMat,
+    ]);
+    board.position.set(0, 3.35, 0.06);
+    root.add(postL, postR, board);
+  } else if (kind === 'parking_bay') {
+    // Dedicated Heritage / Scenic Visitor Parking Bay extending cleanly from shoulder into Band 2
+    const padMat = new THREE.MeshStandardMaterial({ color: 0x3f444d, roughness: 0.9 });
+    const stripeMat = new THREE.MeshBasicMaterial({ color: 0xfacc15 });
+    const stoneMat = new THREE.MeshStandardMaterial({ color: 0x9a3412, roughness: 0.85 });
+    const woodMat = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.8 });
+    const pad = new THREE.Mesh(new THREE.BoxGeometry(16, 0.36, 32), padMat);
+    pad.position.set(0, -0.14, 0);
+    pad.receiveShadow = true;
+    root.add(pad);
+
+    // Painted yellow stall dividers
+    [-10, -3.5, 3.5, 10].forEach((pz) => {
+      const line = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.02, 0.16), stripeMat);
+      line.position.set(1.5, 0.05, pz);
+      root.add(line);
+    });
+    // Sandstone perimeter bollards & shade pavilion
+    [-14, -7, 0, 7, 14].forEach((bz) => {
+      const bol = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.2, 1.0, 8), stoneMat);
+      bol.position.set(7.2, 0.45, bz);
+      root.add(bol);
+    });
+    const pergolaRoof = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.26, 9.5), woodMat);
+    pergolaRoof.position.set(5.2, 3.4, 0);
+    pergolaRoof.castShadow = true;
+    [-3.8, 3.8].forEach((pz) => {
+      const col = new THREE.Mesh(new THREE.BoxGeometry(0.32, 3.4, 0.32), stoneMat);
+      col.position.set(5.2, 1.7, pz);
+      root.add(col);
+    });
+    // 2 Parked Visitor Cars & Tour Coach inside stalls
+    const carCols = [0xe2e8f0, 0x0ea5e9];
+    [-6.8, 6.8].forEach((cz, idx) => {
+      const body = new THREE.Mesh(
+        new THREE.BoxGeometry(4.2, 1.15, 1.85),
+        new THREE.MeshStandardMaterial({ color: carCols[idx], roughness: 0.42 })
+      );
+      body.position.set(1.2, 0.62, cz);
+      const cabin = new THREE.Mesh(
+        new THREE.BoxGeometry(2.2, 0.72, 1.6),
+        new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.2 })
+      );
+      cabin.position.set(1.35, 1.4, cz);
+      root.add(body, cabin);
+    });
+    root.add(pergolaRoof);
+  } else if (kind === 'boundary_wall') {
+    const concMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.88 });
+    const trimMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.6 });
+    const baseWall = new THREE.Mesh(new THREE.BoxGeometry(0.55, 2.35, 24.0), concMat);
+    baseWall.position.y = 1.05;
+    baseWall.castShadow = true;
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.22, 24.0), trimMat);
+    stripe.position.y = 2.15;
+    for (let z = -10; z <= 10; z += 5) {
+      const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.75, 2.65, 0.75), concMat);
+      pillar.position.set(0, 1.25, z);
+      root.add(pillar);
+    }
+    root.add(baseWall, stripe);
+  } else if (kind === 'runway_lights') {
+    // Airport Sequenced Runway Approach & Edge Light Bar across Band 2
+    const postMat = new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.6, roughness: 0.4 });
+    const blueLampMat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x0ea5e9,
+      emissiveIntensity: 1.6,
+    });
+    const amberLampMat = new THREE.MeshStandardMaterial({
+      color: 0xfef08a,
+      emissive: 0xf59e0b,
+      emissiveIntensity: 1.75,
+    });
+    emissiveMats.push(blueLampMat, amberLampMat);
+    for (let i = 0; i < 5; i++) {
+      const lx = (i - 2) * 3.8;
+      const pylon = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 1.45, 6), postMat);
+      pylon.position.set(lx, 0.65, 0);
+      const bulb = new THREE.Mesh(
+        new THREE.SphereGeometry(0.28, 8, 8),
+        i % 2 === 0 ? amberLampMat : blueLampMat
+      );
+      bulb.position.set(lx, 1.45, 0);
+      root.add(pylon, bulb);
+    }
   }
 
   return { root, emissiveMats, waterJets, nightPoolMats };

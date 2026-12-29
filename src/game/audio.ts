@@ -12,7 +12,17 @@ export class HighwayAudioEngine {
   private noiseBuffer: AudioBuffer | null = null;
 
   private muted = false;
+  private volumeScale = 1.0;
   private initialized = false;
+
+  // Built-in procedural rally soundtrack bus (active when musicEnabled && no custom track)
+  private musicGain: GainNode | null = null;
+  private musicEnabled = true;
+  private musicVolume = 0.8;
+  private customTrackActive = false;
+  private musicInRace = false;
+  private musicTimerId: number | null = null;
+  private musicStep = 0;
 
   public isMuted(): boolean {
     return this.muted;
@@ -21,8 +31,130 @@ export class HighwayAudioEngine {
   public setMuted(mute: boolean): void {
     this.muted = mute;
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(mute ? 0 : 0.42, this.ctx.currentTime, 0.04);
+      this.masterGain.gain.setTargetAtTime(mute ? 0 : 0.42 * this.volumeScale, this.ctx.currentTime, 0.04);
     }
+    this.syncMusicBus();
+  }
+
+  public setVolumeScale(scale: number): void {
+    this.volumeScale = Math.max(0, Math.min(1, scale));
+    if (this.masterGain && this.ctx && !this.muted) {
+      this.masterGain.gain.setTargetAtTime(0.42 * this.volumeScale, this.ctx.currentTime, 0.04);
+    }
+  }
+
+  public setMusicMix(
+    enabled: boolean,
+    musicVolume: number,
+    customTrackActive: boolean,
+    inRace: boolean
+  ): void {
+    this.musicEnabled = enabled;
+    this.musicVolume = Math.max(0, Math.min(1, musicVolume));
+    this.customTrackActive = customTrackActive;
+    this.musicInRace = inRace;
+    this.syncMusicBus();
+  }
+
+  private syncMusicBus(): void {
+    if (!this.ctx || !this.musicGain) return;
+    const shouldPlay = this.musicEnabled && !this.muted && !this.customTrackActive;
+    const level = shouldPlay ? this.musicVolume * (this.musicInRace ? 0.34 : 0.16) : 0;
+    this.musicGain.gain.setTargetAtTime(level, this.ctx.currentTime, 0.06);
+  }
+
+  private startMusicSequencer(): void {
+    if (this.musicTimerId !== null) return;
+    // Driving 132 BPM 16th-note rally bass/kick/lead pulse (114 ms per 16th step)
+    const bassPattern = [55, 55, 0, 55, 65.41, 0, 73.42, 55, 55, 55, 0, 82.41, 73.42, 0, 65.41, 61.74];
+    const leadPattern = [220, 0, 261.63, 0, 293.66, 0, 329.63, 293.66, 220, 0, 329.63, 0, 392.0, 0, 329.63, 261.63];
+
+    this.musicTimerId = window.setInterval(() => {
+      if (
+        !this.ctx ||
+        !this.musicGain ||
+        this.ctx.state !== 'running' ||
+        !this.musicEnabled ||
+        this.muted ||
+        this.customTrackActive
+      ) {
+        return;
+      }
+
+      const now = this.ctx.currentTime;
+      const step = this.musicStep % 16;
+      this.musicStep = (this.musicStep + 1) % 64;
+
+      // Kick drum on 0, 4, 8, 12
+      if (step % 4 === 0) {
+        const kick = this.ctx.createOscillator();
+        const kGain = this.ctx.createGain();
+        kick.type = 'sine';
+        kick.frequency.setValueAtTime(128, now);
+        kick.frequency.exponentialRampToValueAtTime(38, now + 0.11);
+        kGain.gain.setValueAtTime(0.45, now);
+        kGain.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+        kick.connect(kGain);
+        kGain.connect(this.musicGain);
+        kick.start(now);
+        kick.stop(now + 0.14);
+      }
+
+      // Snare / hi-hat grit on off-beats during race
+      if (this.musicInRace && (step % 4 === 2 || step % 8 === 4) && this.noiseBuffer) {
+        const hat = this.ctx.createBufferSource();
+        hat.buffer = this.noiseBuffer;
+        const hp = this.ctx.createBiquadFilter();
+        hp.type = step % 8 === 4 ? 'bandpass' : 'highpass';
+        hp.frequency.value = step % 8 === 4 ? 1400 : 5200;
+        const hGain = this.ctx.createGain();
+        hGain.gain.setValueAtTime(step % 8 === 4 ? 0.16 : 0.08, now);
+        hGain.gain.exponentialRampToValueAtTime(0.001, now + (step % 8 === 4 ? 0.11 : 0.045));
+        hat.connect(hp);
+        hp.connect(hGain);
+        hGain.connect(this.musicGain);
+        hat.start(now);
+        hat.stop(now + 0.12);
+      }
+
+      // Gritty rally bassline
+      const bassHz = bassPattern[step];
+      if (bassHz > 0) {
+        const bass = this.ctx.createOscillator();
+        const bFilt = this.ctx.createBiquadFilter();
+        const bGain = this.ctx.createGain();
+        bass.type = 'sawtooth';
+        bass.frequency.setValueAtTime(bassHz, now);
+        bFilt.type = 'lowpass';
+        bFilt.frequency.setValueAtTime(this.musicInRace ? 520 : 280, now);
+        bGain.gain.setValueAtTime(0.24, now);
+        bGain.gain.exponentialRampToValueAtTime(0.001, now + 0.105);
+        bass.connect(bFilt);
+        bFilt.connect(bGain);
+        bGain.connect(this.musicGain);
+        bass.start(now);
+        bass.stop(now + 0.11);
+      }
+
+      // Lead synth pulse during active race
+      const leadHz = leadPattern[step];
+      if (this.musicInRace && leadHz > 0) {
+        const lead = this.ctx.createOscillator();
+        const lFilt = this.ctx.createBiquadFilter();
+        const lGain = this.ctx.createGain();
+        lead.type = 'triangle';
+        lead.frequency.setValueAtTime(leadHz, now);
+        lFilt.type = 'lowpass';
+        lFilt.frequency.setValueAtTime(1600, now);
+        lGain.gain.setValueAtTime(0.11, now);
+        lGain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+        lead.connect(lFilt);
+        lFilt.connect(lGain);
+        lGain.connect(this.musicGain);
+        lead.start(now);
+        lead.stop(now + 0.15);
+      }
+    }, 115);
   }
 
   public unlock(): void {
@@ -41,7 +173,7 @@ export class HighwayAudioEngine {
       this.ctx = ctx;
 
       const master = ctx.createGain();
-      master.gain.value = this.muted ? 0 : 0.42;
+      master.gain.value = this.muted ? 0 : 0.42 * this.volumeScale;
       master.connect(ctx.destination);
       this.masterGain = master;
 
@@ -105,6 +237,14 @@ export class HighwayAudioEngine {
       this.windFilter = windFilter;
       this.windGain = windGain;
 
+      // Built-in music bus (routes straight to ctx.destination scaled by masterVolume * musicVolume)
+      const mGain = ctx.createGain();
+      mGain.gain.value = 0;
+      mGain.connect(master);
+      this.musicGain = mGain;
+      this.syncMusicBus();
+      this.startMusicSequencer();
+
       this.initialized = true;
     } catch {
       // Ignore if AudioContext blocked
@@ -158,18 +298,24 @@ export class HighwayAudioEngine {
     let baseHz = 62;
     let harmonicRatio = 2.0;
     let filterMax = 580;
-    if (bikeClass === 'cruiser') {
-      baseHz = 42;
+    if (bikeClass === 'cruiser' || bikeClass === 'suv_4x4') {
+      baseHz = bikeClass === 'suv_4x4' ? 38 : 42;
       harmonicRatio = 1.5;
       filterMax = 390;
       this.engineOscA.type = 'sawtooth';
       this.engineOscB.type = 'sine';
-    } else if (bikeClass === 'sport') {
-      baseHz = 88;
+    } else if (bikeClass === 'sport' || bikeClass === 'superbike') {
+      baseHz = bikeClass === 'superbike' ? 104 : 88;
       harmonicRatio = 2.02;
-      filterMax = 940;
+      filterMax = bikeClass === 'superbike' ? 1120 : 940;
       this.engineOscA.type = 'sawtooth';
       this.engineOscB.type = 'square';
+    } else if (bikeClass === 'sedan_turbo' || bikeClass === 'hatch_gt') {
+      baseHz = bikeClass === 'sedan_turbo' ? 74 : 66;
+      harmonicRatio = 1.75;
+      filterMax = 700;
+      this.engineOscA.type = 'sawtooth';
+      this.engineOscB.type = 'triangle';
     } else {
       this.engineOscA.type = 'sawtooth';
       this.engineOscB.type = 'triangle';
@@ -380,6 +526,10 @@ export class HighwayAudioEngine {
   }
 
   public dispose(): void {
+    if (this.musicTimerId !== null) {
+      window.clearInterval(this.musicTimerId);
+      this.musicTimerId = null;
+    }
     try {
       this.engineOscA?.stop();
       this.engineOscB?.stop();

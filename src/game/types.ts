@@ -1,4 +1,4 @@
-export type GamePhase = 'garage' | 'racing' | 'paused' | 'gameover';
+export type GamePhase = 'loading' | 'home' | 'garage' | 'modes' | 'settings' | 'stats' | 'playing' | 'racing' | 'paused' | 'gameover' | 'menu';
 
 export type HubViewMode = 'hub' | 'showroom';
 

@@ -41,6 +41,8 @@ export interface ProceduralTextureSet {
   busRear: THREE.CanvasTexture;
   truckTailgate: THREE.CanvasTexture;
   nhGantrySign: THREE.CanvasTexture;
+  airportGantrySign: THREE.CanvasTexture;
+  heritageSign: THREE.CanvasTexture;
   nhMilestoneStone: THREE.CanvasTexture;
   accidentProneSign: THREE.CanvasTexture;
   speedLimitSign: THREE.CanvasTexture;
@@ -781,6 +783,51 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const nhGantrySign = reg(finalizeTexture(gantryCanvas, aniso));
   nhGantrySign.wrapS = THREE.ClampToEdgeWrapping;
   nhGantrySign.wrapT = THREE.ClampToEdgeWrapping;
+
+  // 9b. International Airport Expressway Gantry Sign (500m Ahead)
+  const apGantryCanvas = document.createElement('canvas');
+  apGantryCanvas.width = 512;
+  apGantryCanvas.height = 160;
+  const agctx = apGantryCanvas.getContext('2d')!;
+  agctx.fillStyle = '#0c4a6e';
+  agctx.fillRect(0, 0, 512, 160);
+  agctx.strokeStyle = '#facc15';
+  agctx.lineWidth = 8;
+  agctx.strokeRect(8, 8, 496, 144);
+  agctx.fillStyle = '#facc15';
+  agctx.font = 'bold 31px sans-serif';
+  agctx.textAlign = 'left';
+  agctx.fillText('INTL AIRPORT   500 M', 30, 58);
+  agctx.fillStyle = '#ffffff';
+  agctx.font = 'bold 25px sans-serif';
+  agctx.fillText('T3 TERMINAL · ATC · RUNWAY  ↑', 30, 112);
+  const airportGantrySign = reg(finalizeTexture(apGantryCanvas, aniso));
+  airportGantrySign.wrapS = THREE.ClampToEdgeWrapping;
+  airportGantrySign.wrapT = THREE.ClampToEdgeWrapping;
+
+  // 9c. Heritage & Monument Tourist Approach Signboard
+  const herCanvas = document.createElement('canvas');
+  herCanvas.width = 384;
+  herCanvas.height = 192;
+  const hctx = herCanvas.getContext('2d')!;
+  hctx.fillStyle = '#5c2d16';
+  hctx.fillRect(0, 0, 384, 192);
+  hctx.strokeStyle = '#fbbf24';
+  hctx.lineWidth = 8;
+  hctx.strokeRect(8, 8, 368, 176);
+  hctx.fillStyle = '#fde68a';
+  hctx.font = 'bold 26px sans-serif';
+  hctx.textAlign = 'center';
+  hctx.fillText('HERITAGE CORRIDOR', 192, 54);
+  hctx.fillStyle = '#ffffff';
+  hctx.font = 'bold 24px sans-serif';
+  hctx.fillText('KONARK / MONUMENT ZONE', 192, 102);
+  hctx.fillStyle = '#fbbf24';
+  hctx.font = 'bold 22px sans-serif';
+  hctx.fillText('PARKING BAY AHEAD  →', 192, 150);
+  const heritageSign = reg(finalizeTexture(herCanvas, aniso));
+  heritageSign.wrapS = THREE.ClampToEdgeWrapping;
+  heritageSign.wrapT = THREE.ClampToEdgeWrapping;
 
   // 10. Yellow-top NH Kilometer Stone
   const kmCanvas = document.createElement('canvas');
@@ -1746,6 +1793,8 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     busRear,
     truckTailgate,
     nhGantrySign,
+    airportGantrySign,
+    heritageSign,
     nhMilestoneStone,
     accidentProneSign,
     speedLimitSign,

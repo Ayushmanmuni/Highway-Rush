@@ -5,17 +5,20 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { ControlsHintToast } from './components/ControlsHintToast';
-import { GarageOverlay } from './components/GarageOverlay';
-import { HowToPlayModal } from './components/HowToPlayModal';
-import { MainMenuOverlay } from './components/MainMenuOverlay';
-import { PauseAndGameOverModal } from './components/PauseAndGameOverModal';
+import { GarageScreen } from './components/GarageScreen';
+import { GameOverScreen } from './components/GameOverScreen';
+import { HomeScreen } from './components/HomeScreen';
+import { LoadingScreen } from './components/LoadingScreen';
+import { ModeSelectScreen } from './components/ModeSelectScreen';
+import { PauseOverlay } from './components/PauseOverlay';
 import { RaceHud } from './components/RaceHud';
-import { SettingsModal } from './components/SettingsModal';
-import { START_HOUR_24, TIME_ATTACK_DURATION_SEC, getStageTargetMeters } from './game/constants';
+import { SettingsScreen } from './components/SettingsScreen';
+import { StatsRecordsModal } from './components/StatsRecordsModal';
+import { BIKE_SPECS, START_HOUR_24, TIME_ATTACK_DURATION_SEC, getStageTargetMeters } from './game/constants';
 import {
-  clearSavedMusicTrack,
   CustomMusicPlayer,
   CustomMusicState,
+  clearSavedMusicTrack,
   loadSavedMusicTrack,
   loadSavedMusicVolume,
   saveMusicTrackFile,
@@ -39,6 +42,7 @@ import {
   HudSnapshot,
   LiveryId,
   PersonalRecords,
+  RoadZoneId,
   RunOutcome,
   SeasonPreference,
   TouchInputState,
@@ -47,7 +51,7 @@ import {
 } from './game/types';
 
 const INITIAL_HUD: HudSnapshot = {
-  phase: 'menu',
+  phase: 'garage',
   showroomOpen: false,
   gameMode: 'stage',
   careerStage: 1,
@@ -90,16 +94,16 @@ const INITIAL_HUD: HudSnapshot = {
   hornYields: 0,
   zoneId: 'national_highway',
   zoneName: 'National Highway',
-  biomeId: 'temple_town',
-  biomeName: 'Ancient Temple Corridor',
-  stateName: 'Odisha',
+  biomeId: 'desert',
+  biomeName: 'Thar Desert',
+  stateName: 'Maharashtra',
   stateKind: 'state',
-  stateRegion: 'East',
-  stateCapital: 'Bhubaneswar',
-  stateHighway: 'NH-16',
-  majorPlace: 'Konark Sun Temple & Puri Coast',
-  minorPlace: 'Jagannath Temple',
-  nextStateName: 'Andhra Pradesh',
+  stateRegion: 'West India',
+  stateCapital: 'Mumbai',
+  stateHighway: 'NH-48',
+  majorPlace: 'Pune Expressway',
+  minorPlace: 'Lonavala Ghat',
+  nextStateName: 'Karnataka',
   statesVisitedCount: 1,
   surfaceHint: 'Smooth Tarmac · Open Horizon',
   zoneAlert: null,
@@ -127,6 +131,8 @@ const INITIAL_HUD: HudSnapshot = {
   webglError: null,
 };
 
+type AppScreen = 'loading' | 'home' | 'garage' | 'modes' | 'settings' | 'stats' | 'playing' | 'paused' | 'gameover';
+
 function detectTouchDevice(): boolean {
   if (typeof window === 'undefined') return false;
   return (
@@ -140,13 +146,13 @@ export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<HighwayEngine | null>(null);
   const musicPlayerRef = useRef<CustomMusicPlayer | null>(null);
-  const musicUserPausedRef = useRef(false);
-  const startedMovingInRaceRef = useRef(false);
 
   const [records, setRecords] = useState<PersonalRecords>(() => loadPersonalRecords());
   const [settings, setSettings] = useState<GameSettings>(() => loadGameSettings());
-  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-  const [isHowToPlayOpen, setIsHowToPlayOpen] = useState(false);
+  const [appScreen, setAppScreen] = useState<AppScreen>('loading');
+  const [settingsReturnTo, setSettingsReturnTo] = useState<'home' | 'paused'>('home');
+  const [customColor, setCustomColor] = useState<number | null>(null);
+  const [fpsValue, setFpsValue] = useState<number>(60);
 
   const [hud, setHud] = useState<HudSnapshot>(() => {
     const recs = loadPersonalRecords();
@@ -171,33 +177,24 @@ export default function App() {
   }));
   const [isNewBestDistance, setIsNewBestDistance] = useState(false);
   const [lastRunOutcome, setLastRunOutcome] = useState<RunOutcome | null>(null);
-  const [touchOverride, setTouchOverride] = useState<boolean | null>(null);
   const [autoTouch, setAutoTouch] = useState<boolean>(() => detectTouchDevice());
 
-  const computedTouch = settings.controlMode === 'touch' ? true : settings.controlMode === 'keyboard' ? false : autoTouch;
-  const touchEnabled = touchOverride ?? computedTouch;
+  const touchEnabled =
+    settings.controlMode === 'touch' ? true : settings.controlMode === 'keyboard' ? false : autoTouch;
 
   useEffect(() => {
-    const onResize = () => {
-      setAutoTouch(detectTouchDevice());
-    };
+    const onResize = () => setAutoTouch(detectTouchDevice());
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
   useEffect(() => {
-    const player = new CustomMusicPlayer((nextState) => {
-      setMusic(nextState);
-    });
+    const player = new CustomMusicPlayer((nextState) => setMusic(nextState));
     musicPlayerRef.current = player;
-
     let cancelled = false;
     loadSavedMusicTrack().then((saved) => {
-      if (!cancelled && saved) {
-        player.loadBlobTrack(saved);
-      }
+      if (!cancelled && saved) player.loadBlobTrack(saved);
     });
-
     return () => {
       cancelled = true;
       player.dispose();
@@ -205,91 +202,56 @@ export default function App() {
     };
   }, []);
 
-  // Apply settings to engine when changed
   useEffect(() => {
     const engine = engineRef.current;
     if (!engine) return;
     engine.setSteeringSensitivity(settings.steeringSensitivity);
+    engine.setShadowsEnabled(settings.shadows);
     engine.setGraphicsQuality(settings.graphicsQuality);
-    musicPlayerRef.current?.setVolume(settings.musicVolume * settings.masterVolume);
-  }, [settings]);
-
-  useEffect(() => {
+    engine.setAudioMix(settings.masterVolume, settings.sfxVolume);
+    engine.setMusicMix(
+      settings.musicEnabled,
+      settings.musicVolume * settings.masterVolume,
+      music.hasTrack,
+      appScreen === 'playing'
+    );
     const player = musicPlayerRef.current;
-    if (!player) return;
-    player.setMuted(hud.muted);
+    if (player) {
+      player.setVolume(settings.musicVolume * settings.masterVolume);
+      player.setMuted(hud.muted || !settings.musicEnabled);
+      player.setDucked(appScreen !== 'playing');
+    }
+  }, [settings, hud.muted, music.hasTrack, appScreen]);
 
-    if (!music.hasTrack) return;
+  // Live FPS meter only when enabled and racing
+  useEffect(() => {
+    if (!settings.showFps || appScreen !== 'playing') return;
+    let rafId = 0;
+    let frames = 0;
+    let lastSample = performance.now();
+    const tick = (now: number) => {
+      frames++;
+      if (now - lastSample >= 500) {
+        setFpsValue(Math.round((frames * 1000) / (now - lastSample)));
+        frames = 0;
+        lastSample = now;
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [settings.showFps, appScreen]);
 
+  // Sync engine phase with appScreen (respecting settings sub-view when paused)
+  useEffect(() => {
     if (hud.phase === 'racing') {
-      const bikeRunning = hud.speedKmh >= 2;
-      if (bikeRunning) {
-        if (!startedMovingInRaceRef.current) {
-          startedMovingInRaceRef.current = true;
-          player.seekToStart();
-        }
-        player.setDucked(false);
-        if (!musicUserPausedRef.current && !hud.muted) {
-          void player.play();
-        } else {
-          player.pause();
-        }
-      } else {
-        player.setDucked(false);
-        player.pause();
-      }
-    } else if (hud.phase === 'menu' || hud.phase === 'garage' || hud.phase === 'gameover') {
-      startedMovingInRaceRef.current = false;
-      player.setDucked(true);
-      if (!musicUserPausedRef.current && !hud.muted) {
-        void player.play();
-      } else {
-        player.pause();
-      }
-    } else {
-      player.pause();
+      setAppScreen('playing');
+    } else if (hud.phase === 'paused') {
+      setAppScreen((prev) => (prev === 'settings' ? 'settings' : 'paused'));
+    } else if (hud.phase === 'gameover') {
+      setAppScreen('gameover');
     }
-  }, [hud.muted, hud.phase, hud.speedKmh, music.hasTrack]);
-
-  // Keyboard shortcut listener for Esc / P to pause/resume
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.code === 'Escape' || e.code === 'KeyP') {
-        if (hud.phase === 'racing' || hud.phase === 'paused') {
-          engineRef.current?.togglePause();
-        }
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
   }, [hud.phase]);
-
-  // Browser autoplay unlock
-  useEffect(() => {
-    if (
-      !music.hasTrack ||
-      music.isPlaying ||
-      musicUserPausedRef.current ||
-      hud.muted ||
-      hud.phase === 'racing'
-    ) {
-      return;
-    }
-
-    const unlock = () => {
-      const player = musicPlayerRef.current;
-      if (!player || musicUserPausedRef.current || hud.muted) return;
-      player.setDucked(true);
-      void player.play();
-    };
-
-    window.addEventListener('pointerdown', unlock, { once: true });
-    window.addEventListener('keydown', unlock, { once: true });
-    return () => {
-      window.removeEventListener('pointerdown', unlock);
-      window.removeEventListener('keydown', unlock);
-    };
-  }, [hud.muted, hud.phase, music.hasTrack, music.isPlaying]);
 
   useEffect(() => {
     const container = mountRef.current;
@@ -299,9 +261,7 @@ export default function App() {
     const engine = new HighwayEngine(
       container,
       recs.preferredBike,
-      (snapshot) => {
-        setHud(snapshot);
-      },
+      (snapshot) => setHud(snapshot),
       (finalSnap, status) => {
         const result = settleRunProgress(finalSnap, status);
         setIsNewBestDistance(result.isNewBestDistance);
@@ -317,7 +277,15 @@ export default function App() {
     engine.setBikeUpgrades(recs.bikeUpgrades);
     engine.setBikeLiveries(recs.bikeLiveries);
     engine.setSteeringSensitivity(settings.steeringSensitivity);
+    engine.setShadowsEnabled(settings.shadows);
     engine.setGraphicsQuality(settings.graphicsQuality);
+    engine.setAudioMix(settings.masterVolume, settings.sfxVolume);
+    engine.setMusicMix(
+      settings.musicEnabled,
+      settings.musicVolume * settings.masterVolume,
+      false,
+      false
+    );
 
     engineRef.current = engine;
     return () => {
@@ -329,59 +297,96 @@ export default function App() {
   const handleSelectBike = (bikeId: BikeClassId) => {
     const updated = updatePreferredBike(bikeId);
     setRecords(updated);
+    setCustomColor(null);
     engineRef.current?.selectBike(bikeId);
   };
 
-  const handleSelectMode = (mode: GameMode) => {
-    const updated = updatePreferredMode(mode);
-    setRecords(updated);
-    engineRef.current?.setGameMode(mode, updated.careerStage);
-  };
-
-  const handleSelectSeason = (season: SeasonPreference) => {
-    const updated = updatePreferredSeason(season);
-    setRecords(updated);
-    engineRef.current?.setSeasonPreference(season);
-  };
-
-  const handleSelectWeather = (weather: WeatherPhenomenonId) => {
+  const handleStartRaceWithSetup = (
+    mode: GameMode,
+    roadType: RoadZoneId,
+    timeOfDay: number,
+    season: SeasonPreference,
+    weather: WeatherPhenomenonId
+  ) => {
+    engineRef.current?.unlockAudio();
+    updatePreferredMode(mode);
+    updatePreferredSeason(season);
     const updated = updatePreferredWeather(weather);
     setRecords(updated);
+    engineRef.current?.setGameMode(mode, updated.careerStage);
+    engineRef.current?.setPreferredRoadZone(roadType);
+    engineRef.current?.setPreferredTimeOfDay(timeOfDay);
+    engineRef.current?.setSeasonPreference(season);
     engineRef.current?.setWeatherPhenomenon(weather);
-  };
-
-  const handleToggleShowroom = (open: boolean) => {
-    engineRef.current?.setShowroomOpen(open);
-  };
-
-  const handlePurchaseUpgrade = (bikeId: BikeClassId, stat: UpgradeStatKey) => {
-    const { records: updated, upgraded } = purchaseBikeUpgrade(bikeId, stat);
-    setRecords(updated);
-    if (upgraded) {
-      engineRef.current?.setBikeUpgrades(updated.bikeUpgrades);
-    }
-  };
-
-  const handleSelectLivery = (bikeId: BikeClassId, liveryId: LiveryId) => {
-    const { records: updated, applied } = selectOrUnlockLivery(bikeId, liveryId);
-    setRecords(updated);
-    if (applied) {
-      engineRef.current?.setBikeLiveries(updated.bikeLiveries);
-    }
-  };
-
-  const handleStartRace = () => {
     setIsNewBestDistance(false);
     setLastRunOutcome(null);
-    startedMovingInRaceRef.current = false;
-    musicUserPausedRef.current = false;
-    musicPlayerRef.current?.pause();
-    musicPlayerRef.current?.seekToStart();
-    musicPlayerRef.current?.setDucked(false);
+    if (musicPlayerRef.current && music.hasTrack && settings.musicEnabled && !hud.muted) {
+      musicPlayerRef.current.seekToStart();
+      musicPlayerRef.current.setDucked(false);
+      musicPlayerRef.current.play();
+    } else {
+      musicPlayerRef.current?.pause();
+    }
     engineRef.current?.startRace();
+    setAppScreen('playing');
+  };
+
+  const handleRetryRace = () => {
+    engineRef.current?.unlockAudio();
+    setIsNewBestDistance(false);
+    setLastRunOutcome(null);
+    if (musicPlayerRef.current && music.hasTrack && settings.musicEnabled && !hud.muted) {
+      musicPlayerRef.current.seekToStart();
+      musicPlayerRef.current.setDucked(false);
+      musicPlayerRef.current.play();
+    } else {
+      musicPlayerRef.current?.pause();
+    }
+    engineRef.current?.startRace();
+    setAppScreen('playing');
+  };
+
+  const handleToggleMusicEnabled = () => {
+    engineRef.current?.unlockAudio();
+    const nextEnabled = !settings.musicEnabled;
+    const updated = { ...settings, musicEnabled: nextEnabled };
+    setSettings(updated);
+    saveGameSettings(updated);
+    if (musicPlayerRef.current && music.hasTrack) {
+      musicPlayerRef.current.setMuted(hud.muted || !nextEnabled);
+      if (nextEnabled && !hud.muted) {
+        musicPlayerRef.current.play();
+      } else {
+        musicPlayerRef.current.pause();
+      }
+    }
+  };
+
+  const handleUploadMusic = (file: File) => {
+    engineRef.current?.unlockAudio();
+    saveMusicTrackFile(file).then((saved) => {
+      musicPlayerRef.current?.loadBlobTrack(saved);
+      const updated = { ...settings, musicEnabled: true };
+      setSettings(updated);
+      saveGameSettings(updated);
+      musicPlayerRef.current?.setMuted(hud.muted);
+      musicPlayerRef.current?.setVolume(updated.musicVolume * updated.masterVolume);
+      musicPlayerRef.current?.play();
+    });
+  };
+
+  const handleToggleCustomMusicPlay = () => {
+    engineRef.current?.unlockAudio();
+    musicPlayerRef.current?.togglePlay();
+  };
+
+  const handleClearCustomMusic = () => {
+    clearSavedMusicTrack();
+    musicPlayerRef.current?.clear();
   };
 
   const handleToggleMute = () => {
+    engineRef.current?.unlockAudio();
     engineRef.current?.setMuted(!hud.muted);
   };
 
@@ -390,20 +395,25 @@ export default function App() {
   };
 
   const handleTogglePause = () => {
+    engineRef.current?.unlockAudio();
     engineRef.current?.togglePause();
   };
 
-  const handleReturnToGarage = (openShowroom = false) => {
-    startedMovingInRaceRef.current = false;
-    musicPlayerRef.current?.setDucked(true);
-    engineRef.current?.setShowroomOpen(openShowroom);
-    engineRef.current?.returnToGarage();
-  };
-
-  const handleReturnToMainMenu = () => {
-    startedMovingInRaceRef.current = false;
+  const handleReturnToHome = () => {
     musicPlayerRef.current?.setDucked(true);
     engineRef.current?.returnToMainMenu();
+    setAppScreen('home');
+  };
+
+  const handleOpenGarage = () => {
+    engineRef.current?.unlockAudio();
+    engineRef.current?.openGarageFromMenu();
+    setAppScreen('garage');
+  };
+
+  const handleCloseGarage = () => {
+    engineRef.current?.returnToMainMenu();
+    setAppScreen('home');
   };
 
   const handleResetHighScore = () => {
@@ -430,86 +440,26 @@ export default function App() {
     };
     savePersonalRecords(fresh);
     setRecords(fresh);
+    engineRef.current?.selectBike('commuter');
+    engineRef.current?.setCareerStage(1);
   };
 
-  const handleHorn = () => {
-    engineRef.current?.triggerHorn();
-  };
-
-  const handleHighBeam = () => {
-    engineRef.current?.triggerHighBeamFlash();
-  };
-
-  const handleTouchChange = (partial: Partial<TouchInputState>) => {
-    engineRef.current?.setTouchInput(partial);
-  };
-
-  const handleUploadMusic = async (file: File) => {
-    const player = musicPlayerRef.current;
-    if (!player) return;
-    musicUserPausedRef.current = false;
-    try {
-      const saved = await saveMusicTrackFile(file);
-      player.loadBlobTrack(saved);
-    } catch {
-      player.loadBlobTrack({
-        name: file.name,
-        type: file.type || 'audio/mpeg',
-        blob: file,
-        updatedAt: Date.now(),
-      });
-    }
-    if (hud.phase === 'racing') {
-      player.setDucked(false);
-      if (hud.speedKmh >= 2 && !hud.muted) {
-        startedMovingInRaceRef.current = true;
-        void player.play();
-      }
-    } else if (!hud.muted && hud.phase !== 'paused') {
-      player.setDucked(true);
-      void player.play();
-    }
-  };
-
-  const handleToggleMusicPlay = () => {
-    const player = musicPlayerRef.current;
-    if (!player) return;
-    if (music.isPlaying) {
-      musicUserPausedRef.current = true;
-      player.pause();
-    } else {
-      musicUserPausedRef.current = false;
-      player.setDucked(hud.phase !== 'racing');
-      void player.play();
-    }
-  };
-
-  const handleChangeMusicVolume = (vol: number) => {
-    const next = { ...settings, musicVolume: vol };
-    setSettings(next);
-    saveGameSettings(next);
-    musicPlayerRef.current?.setVolume(vol * settings.masterVolume);
-  };
-
-  const handleClearMusic = async () => {
-    musicUserPausedRef.current = false;
-    startedMovingInRaceRef.current = false;
-    musicPlayerRef.current?.clear();
-    await clearSavedMusicTrack();
-  };
+  const handleHorn = () => engineRef.current?.triggerHorn();
+  const handleHighBeam = () => engineRef.current?.triggerHighBeamFlash();
+  const handleTouchChange = (partial: Partial<TouchInputState>) => engineRef.current?.setTouchInput(partial);
 
   return (
     <div
-      className="relative h-full w-full overflow-hidden bg-slate-950 select-none touch-none"
+      className="relative h-full w-full overflow-hidden bg-[#0b0d11] select-none touch-none"
       style={{ touchAction: 'none', userSelect: 'none', overscrollBehavior: 'none' }}
     >
-      {/* Isolated WebGL Viewport */}
+      {/* 3D WebGL Viewport */}
       <div ref={mountRef} className="fixed inset-0 h-full w-full" />
 
       {hud.webglError ? (
-        <div className="fixed inset-0 z-30 flex items-center justify-center bg-slate-950/95 p-6">
-          <div className="max-w-md p-6 text-center">
-            <h1 className="font-[family-name:var(--font-display)] text-xl font-bold text-white">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0b0d12]/96 p-6 text-white">
+          <div className="max-w-md nitro-chamfer border border-red-500/40 bg-[#141822] p-6 text-center">
+            <h1 className="font-display text-xl font-bold uppercase tracking-wider text-red-400">
               3D Graphics Unavailable
             </h1>
             <p className="mt-2 text-sm text-slate-300">{hud.webglError}</p>
@@ -517,56 +467,133 @@ export default function App() {
         </div>
       ) : null}
 
-      {/* Main Menu Overlay */}
-      {hud.phase === 'menu' && (
-        <MainMenuOverlay
-          records={records}
-          onPlay={handleStartRace}
-          onOpenGarage={() => {
-            engineRef.current?.setShowroomOpen(true);
-            engineRef.current?.openGarageFromMenu();
+      {/* 1. Loading Screen */}
+      {appScreen === 'loading' && (
+        <LoadingScreen onComplete={() => setAppScreen('home')} />
+      )}
+
+      {/* 2. Home Screen */}
+      {appScreen === 'home' && (
+        <HomeScreen
+          currentBike={BIKE_SPECS[records.preferredBike]}
+          coins={records.credits}
+          xp={records.xp}
+          careerStage={records.careerStage}
+          bestDistance={records.bestDistanceMeters}
+          musicEnabled={settings.musicEnabled}
+          onToggleMusic={handleToggleMusicEnabled}
+          onPlay={() => {
+            engineRef.current?.unlockAudio();
+            setAppScreen('modes');
           }}
-          onOpenSettings={() => setIsSettingsOpen(true)}
-          onOpenHowToPlay={() => setIsHowToPlayOpen(true)}
+          onGarage={handleOpenGarage}
+          onSettings={() => {
+            engineRef.current?.unlockAudio();
+            setSettingsReturnTo('home');
+            setAppScreen('settings');
+          }}
+          onStats={() => setAppScreen('stats')}
         />
       )}
 
-      {/* Garage / Bike Select Overlay */}
-      {hud.phase === 'garage' && (
-        <GarageOverlay
-          showroomOpen={hud.showroomOpen}
-          selectedBike={hud.selectedBike}
-          selectedSeason={hud.seasonPreference}
-          selectedWeather={hud.weatherPreference}
-          activePhenomenonLabel={hud.phenomenonLabel}
-          records={records}
-          muted={hud.muted}
-          touchEnabled={touchEnabled}
-          music={music}
-          onToggleShowroom={handleToggleShowroom}
+      {/* 3. Garage Screen */}
+      {appScreen === 'garage' && (
+        <GarageScreen
+          currentBikeId={records.preferredBike}
+          coins={records.credits}
+          unlockedBikes={['commuter', 'cruiser', 'sport', 'superbike', 'suv_4x4', 'hatch_gt', 'sedan_turbo'] as BikeClassId[]}
+          bikeUpgrades={records.bikeUpgrades}
+          currentLivery={records.bikeLiveries[records.preferredBike] ?? 'factory'}
+          unlockedLiveries={records.unlockedLiveries}
+          customColor={customColor}
           onSelectBike={handleSelectBike}
-          onSelectMode={handleSelectMode}
-          onSelectSeason={handleSelectSeason}
-          onSelectWeather={handleSelectWeather}
-          onPurchaseUpgrade={handlePurchaseUpgrade}
-          onSelectLivery={handleSelectLivery}
-          onStartRace={handleStartRace}
-          onToggleMute={handleToggleMute}
-          onToggleTouch={() => setTouchOverride(!touchEnabled)}
-          onUploadMusic={handleUploadMusic}
-          onToggleMusicPlay={handleToggleMusicPlay}
-          onChangeMusicVolume={handleChangeMusicVolume}
-          onClearMusic={handleClearMusic}
+          onUnlockBike={(id, cost) => {
+            if (records.credits >= cost) {
+              const updated = { ...records, credits: records.credits - cost };
+              setRecords(updated);
+              savePersonalRecords(updated);
+              handleSelectBike(id);
+            }
+          }}
+          onUpgrade={(id, stat: UpgradeStatKey) => {
+            const result = purchaseBikeUpgrade(id, stat);
+            setRecords(result.records);
+            engineRef.current?.setBikeUpgrades(result.records.bikeUpgrades);
+          }}
+          onSelectLivery={(livery: LiveryId) => {
+            setCustomColor(null);
+            const res = selectOrUnlockLivery(records.preferredBike, livery);
+            setRecords(res.records);
+            engineRef.current?.setBikeLiveries(res.records.bikeLiveries);
+          }}
+          onSelectColor={(color) => {
+            setCustomColor(color);
+            engineRef.current?.setCustomColor(color);
+          }}
+          onBack={handleCloseGarage}
         />
       )}
 
-      {/* Active Race HUD */}
-      {(hud.phase === 'racing' || hud.phase === 'paused') && (
+      {/* 4. Mode Select Screen */}
+      {appScreen === 'modes' && (
+        <ModeSelectScreen
+          initialMode={records.preferredMode}
+          initialSeason={records.preferredSeason}
+          initialWeather={records.preferredWeather}
+          careerStage={records.careerStage}
+          currentBike={BIKE_SPECS[records.preferredBike]}
+          onStartRace={handleStartRaceWithSetup}
+          onBack={() => setAppScreen('home')}
+        />
+      )}
+
+      {/* 5. Settings Screen */}
+      {appScreen === 'settings' && (
+        <SettingsScreen
+          settings={settings}
+          musicState={music}
+          onUpdateSettings={(newSet) => {
+            engineRef.current?.unlockAudio();
+            const updated = { ...settings, ...newSet };
+            setSettings(updated);
+            saveGameSettings(updated);
+          }}
+          onUploadMusic={handleUploadMusic}
+          onToggleMusicPlay={handleToggleCustomMusicPlay}
+          onClearMusic={handleClearCustomMusic}
+          onResetHighScore={handleResetHighScore}
+          onBack={() => setAppScreen(settingsReturnTo)}
+        />
+      )}
+
+      {/* 6. Stats & Records Screen */}
+      {appScreen === 'stats' && (
+        <StatsRecordsModal
+          bestDistance={records.bestDistanceMeters}
+          topSpeedEver={records.bestPeakSpeedKmh}
+          totalNearMisses={records.totalNearMisses}
+          totalCoinsEarned={records.credits}
+          bestScore={records.bestScore}
+          bestRank={records.bestRank}
+          totalOvertakes={records.totalOvertakes}
+          totalRuns={records.totalRuns}
+          careerStage={records.careerStage}
+          onBack={() => setAppScreen('home')}
+        />
+      )}
+
+      {/* 7. Playing / Race HUD */}
+      {appScreen === 'playing' && (
         <>
           <RaceHud
             hud={hud}
             topMission={records.missions[0] ?? null}
             touchEnabled={touchEnabled}
+            speedUnit={settings.speedUnit}
+            showFps={settings.showFps}
+            fpsValue={fpsValue}
+            musicEnabled={settings.musicEnabled}
+            onToggleMusic={handleToggleMusicEnabled}
             onTogglePause={handleTogglePause}
             onToggleMute={handleToggleMute}
             onToggleCamera={handleToggleCamera}
@@ -574,44 +601,37 @@ export default function App() {
             onHighBeam={handleHighBeam}
             onTouchChange={handleTouchChange}
           />
-          <ControlsHintToast phase={hud.phase} touchEnabled={touchEnabled} />
+          <ControlsHintToast phase="racing" touchEnabled={touchEnabled} />
         </>
       )}
 
-      {/* Pause & Game Over Modal */}
-      <PauseAndGameOverModal
-        hud={hud}
-        records={records}
-        isNewBestDistance={isNewBestDistance}
-        runOutcome={lastRunOutcome}
-        music={music}
-        onResume={handleTogglePause}
-        onRestart={handleStartRace}
-        onGarage={handleReturnToGarage}
-        onMainMenu={handleReturnToMainMenu}
-        onOpenSettings={() => setIsSettingsOpen(true)}
-        onUploadMusic={handleUploadMusic}
-        onToggleMusicPlay={handleToggleMusicPlay}
-        onChangeMusicVolume={handleChangeMusicVolume}
-      />
+      {/* 8. Pause Overlay */}
+      {appScreen === 'paused' && (
+        <PauseOverlay
+          onResume={handleTogglePause}
+          onRestart={handleRetryRace}
+          onSettings={() => {
+            setSettingsReturnTo('paused');
+            setAppScreen('settings');
+          }}
+          onHome={handleReturnToHome}
+        />
+      )}
 
-      {/* Settings Modal */}
-      <SettingsModal
-        isOpen={isSettingsOpen}
-        settings={settings}
-        onUpdateSettings={(newSet) => {
-          setSettings(newSet);
-          saveGameSettings(newSet);
-        }}
-        onResetHighScore={handleResetHighScore}
-        onClose={() => setIsSettingsOpen(false)}
-      />
-
-      {/* How To Play Modal */}
-      <HowToPlayModal
-        isOpen={isHowToPlayOpen}
-        onClose={() => setIsHowToPlayOpen(false)}
-      />
+      {/* 9. Game Over Screen */}
+      {appScreen === 'gameover' && (
+        <GameOverScreen
+          snapshot={hud}
+          status={lastRunOutcome?.status || 'wrecked'}
+          bestDistance={records.bestDistanceMeters}
+          isNewBestDistance={isNewBestDistance}
+          outcome={lastRunOutcome}
+          speedUnit={settings.speedUnit}
+          onRetry={handleRetryRace}
+          onGarage={handleOpenGarage}
+          onHome={handleReturnToHome}
+        />
+      )}
     </div>
   );
 }

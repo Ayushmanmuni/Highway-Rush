@@ -91,9 +91,12 @@ const _volShaftQuat = new THREE.Quaternion();
 // Randomized starting day-time parts across every Indian daylight/night cycle
 const START_DAY_HOURS = [5.35, 7.0, 12.15, 16.9, 18.75, 22.1];
 
-const SEGMENT_COUNT = 100;
-const SEGMENT_LENGTH = 3.0;
-const ROAD_LOOKBACK = 18;
+const SEGMENT_COUNT = 135;
+const SEGMENT_LENGTH = 3.6;
+const ROAD_LOOKBACK = 21.6;
+const TRANSITION_STRIP_METERS = 500;
+const BAND1_MAX_AHEAD = 360;
+const BAND3_HORIZON_METERS = 860;
 const WATER_COLS = 10;
 const WATER_COL_T = Array.from({ length: WATER_COLS }, (_, c) =>
   Math.pow(c / (WATER_COLS - 1), 1.35)
@@ -102,6 +105,23 @@ const TOTAL_CYCLE_METERS = ZONE_SEQUENCE.reduce(
   (acc, z) => acc + ZONE_DEFINITIONS[z].lengthMeters,
   0
 );
+
+type ZoneArchetype = 'airport_city' | 'heritage_plains' | 'hills_ghat' | 'coastal_plains';
+type RoadShapeType = 'straight' | 'gentle_sweep' | 'gradual_incline_bridge' | 'banking_curve';
+
+interface RoadSplineSeg {
+  startDist: number;
+  endDist: number;
+  shape: RoadShapeType;
+  startX: number;
+  startY: number;
+  startSlope: number;
+  endSlope: number;
+  startPitch: number;
+  endPitch: number;
+  bridgePeakY: number;
+  maxBankRad: number;
+}
 
 interface RoadSegmentSlot {
   group: THREE.Group;
@@ -116,9 +136,13 @@ interface RoadSegmentSlot {
 
 interface BiomeSpan {
   start: number;
+  coreEnd: number;
   end: number;
   biome: BiomeId;
+  nextBiome: BiomeId;
   stateId: string;
+  nextStateId: string;
+  archetype: ZoneArchetype;
 }
 
 interface HillSlot {
@@ -190,6 +214,7 @@ interface PropSlot {
   distance: number;
   sideOffset: number;
   rotY: number;
+  scale: number;
 }
 
 interface RivalState {
@@ -342,6 +367,7 @@ export class HighwayEngine {
     snow: THREE.BufferGeometry;
     dune: THREE.BufferGeometry;
   };
+  private roadSegments: RoadSplineSeg[] = [];
   private segments: RoadSegmentSlot[] = [];
   private hills: HillSlot[] = [];
   private instancedGrassMesh!: THREE.InstancedMesh;
@@ -405,8 +431,13 @@ export class HighwayEngine {
   private rivals: RivalState[] = [];
 
   // Game state
-  private phase: GamePhase = 'menu';
+  private steeringSensitivity = 1.0;
+  private shadowsEnabled = true;
+  private phase: GamePhase = 'garage';
   private gameMode: GameMode = 'stage';
+  private preferredRoadZone: RoadZoneId = 'national_highway';
+  private zoneDistOffset = 0;
+  private preferredTimeOfDay = -1;
   private careerStage = 1;
   private targetDistanceMeters = getStageTargetMeters(1);
   private timeRemainingSec = TIME_ATTACK_DURATION_SEC;
@@ -490,6 +521,7 @@ export class HighwayEngine {
   // Spawning cursors
   private nextPropDist = 14;
   private nextPoleDist = 20;
+  private nextHorizonPropDist = 20;
   private nextTrafficDist = 42;
   private nextOncomingDist = 30;
   private nextCattleDist = 200;
@@ -600,7 +632,7 @@ export class HighwayEngine {
     const aspect =
       (this.container.clientWidth || window.innerWidth) /
       Math.max(1, this.container.clientHeight || window.innerHeight);
-    this.camera = new THREE.PerspectiveCamera(68, aspect, 0.12, 460);
+    this.camera = new THREE.PerspectiveCamera(68, aspect, 0.12, 1250);
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
@@ -890,7 +922,7 @@ export class HighwayEngine {
       `,
     });
 
-    this.skyDome = new THREE.Mesh(new THREE.SphereGeometry(360, 32, 24), skyMat);
+    this.skyDome = new THREE.Mesh(new THREE.SphereGeometry(1080, 32, 24), skyMat);
     this.scene.add(this.skyDome);
 
     const starCount = 420;
@@ -900,7 +932,7 @@ export class HighwayEngine {
     for (let i = 0; i < starCount; i++) {
       const theta = Math.random() * Math.PI * 2;
       const phi = Math.random() * Math.PI * 0.45;
-      const r = 330;
+      const r = 980;
       starPos[i * 3] = r * Math.sin(phi) * Math.cos(theta);
       starPos[i * 3 + 1] = r * Math.cos(phi) + 12;
       starPos[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
@@ -993,7 +1025,7 @@ export class HighwayEngine {
     this.dustMat = new THREE.ShaderMaterial({
       uniforms: {
         uOpacity: { value: 0 },
-        uColor: { value: new THREE.Color(0xfde68a) },
+        uColor: { value: new THREE.Color(0xe6ad65) },
       },
       transparent: true,
       depthWrite: false,
@@ -1855,7 +1887,7 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
 
       const leftTerrainGeo = makeDynamicQuadGeo(5);
       const ltUv = leftTerrainGeo.attributes.uv as THREE.BufferAttribute;
-      const ltUs = [0.0, 0.28, 0.56, 0.8, 1.0];
+      const ltUs = [0.0, 0.25, 0.56, 0.82, 1.0];
       for (let c = 0; c < 5; c++) {
         ltUv.setXY(c, ltUs[c], 0);
         ltUv.setXY(5 + c, ltUs[c], 1);
@@ -1866,7 +1898,7 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
 
       const rightTerrainGeo = makeDynamicQuadGeo(5);
       const rtUv = rightTerrainGeo.attributes.uv as THREE.BufferAttribute;
-      const rtUs = [1.0, 0.8, 0.56, 0.28, 0.0];
+      const rtUs = [1.0, 0.82, 0.56, 0.25, 0.0];
       for (let c = 0; c < 5; c++) {
         rtUv.setXY(c, rtUs[c], 0);
         rtUv.setXY(5 + c, rtUs[c], 1);
@@ -1921,22 +1953,22 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
       });
     }
 
-    // Grand-scale distant mountain ridges & barchan dunes spanning the vastness of India
+    // Band 3 Distant Horizon Mountain Ridges & Dunes (X: 165-415, spanning 900m forward)
     this.hillGeos = {
-      green: createMountainRidgeGeometry(66, 56, 30, false),
-      snow: createMountainRidgeGeometry(76, 62, 46, true),
-      dune: createSandDuneGeometry(58, 52, 16),
+      green: createMountainRidgeGeometry(84, 68, 42, false),
+      snow: createMountainRidgeGeometry(92, 74, 58, true),
+      dune: createSandDuneGeometry(74, 62, 22),
     };
-    for (let i = 0; i < 24; i++) {
+    for (let i = 0; i < 28; i++) {
       const side = i % 2 === 0 ? -1 : 1;
-      const dist = Math.floor(i / 2) * 28;
+      const dist = Math.floor(i / 2) * 68;
       const hill = new THREE.Mesh(this.hillGeos.green, this.hillMat);
       hill.rotation.y = (i % 4) * 0.45 - 0.6;
       this.scene.add(hill);
       this.hills.push({
         mesh: hill,
         distance: dist,
-        sideOffset: side * (86 + (i % 3) * 18),
+        sideOffset: side * (175 + (i % 4) * 58),
       });
     }
   }
@@ -1961,46 +1993,55 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
 
     const plinthGeo = new THREE.CylinderGeometry(2.65, 3.05, 0.52, 40);
     const plinthMat = new THREE.MeshStandardMaterial({
-      color: 0x1e293b,
-      metalness: 0.55,
-      roughness: 0.35,
+      color: 0x1b1e24,
+      metalness: 0.45,
+      roughness: 0.52,
     });
     this.garagePlinth = new THREE.Mesh(plinthGeo, plinthMat);
     this.garagePlinth.position.set(0, 0.06, 0);
     this.garagePlinth.receiveShadow = true;
     this.scene.add(this.garagePlinth);
 
-    // Enclosed Studio Garage Showroom Bay (visible only when Showroom is open)
+    // Asphalt Xtreme 2016 Industrial Rally Hangar & Pit Pad (visible only when Showroom is open)
     this.showroomBayGroup = new THREE.Group();
     const bayFloor = new THREE.Mesh(
       new THREE.CylinderGeometry(16, 16, 0.12, 40),
-      new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.38, metalness: 0.42 })
+      new THREE.MeshStandardMaterial({ color: 0x14161b, roughness: 0.68, metalness: 0.24 })
     );
     bayFloor.position.y = -0.02;
     bayFloor.receiveShadow = true;
     const bayRing = new THREE.Mesh(
-      new THREE.RingGeometry(3.05, 3.3, 48).rotateX(-Math.PI / 2),
-      new THREE.MeshBasicMaterial({ color: 0xf59e0b, side: THREE.DoubleSide })
+      new THREE.RingGeometry(3.05, 3.36, 48).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: 0xff5500, side: THREE.DoubleSide })
     );
     bayRing.position.y = 0.05;
+    const bayOuterRing = new THREE.Mesh(
+      new THREE.RingGeometry(4.2, 4.34, 48).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: 0xfacc15, side: THREE.DoubleSide })
+    );
+    bayOuterRing.position.y = 0.045;
     const bayWall = new THREE.Mesh(
       new THREE.CylinderGeometry(16.2, 16.2, 9.5, 36, 1, true),
-      new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.85, side: THREE.BackSide })
+      new THREE.MeshStandardMaterial({ color: 0x16191f, roughness: 0.9, metalness: 0.15, side: THREE.BackSide })
     );
     bayWall.position.y = 4.6;
-    const lightStripMat = new THREE.MeshBasicMaterial({ color: 0xfef3c7 });
+    const lightStripMat = new THREE.MeshBasicMaterial({ color: 0xff8a2b });
+    const trussMat = new THREE.MeshStandardMaterial({ color: 0x2a2f38, metalness: 0.72, roughness: 0.42 });
+    const hazardMat = new THREE.MeshBasicMaterial({ color: 0xfacc15 });
     for (let i = 0; i < 6; i++) {
       const a = (i / 6) * Math.PI * 2;
-      const pillar = new THREE.Mesh(
-        new THREE.BoxGeometry(0.45, 7.6, 0.45),
-        new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.6, roughness: 0.4 })
-      );
-      pillar.position.set(Math.cos(a) * 11.5, 3.8, Math.sin(a) * 11.5);
-      const strip = new THREE.Mesh(new THREE.BoxGeometry(0.16, 5.8, 0.16), lightStripMat);
-      strip.position.set(Math.cos(a) * 11.2, 3.8, Math.sin(a) * 11.2);
-      this.showroomBayGroup.add(pillar, strip);
+      const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.52, 7.8, 0.52), trussMat);
+      pillar.position.set(Math.cos(a) * 11.5, 3.9, Math.sin(a) * 11.5);
+      const hazardBand = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.38, 0.56), hazardMat);
+      hazardBand.position.set(Math.cos(a) * 11.5, 1.05, Math.sin(a) * 11.5);
+      const strip = new THREE.Mesh(new THREE.BoxGeometry(0.16, 5.4, 0.16), lightStripMat);
+      strip.position.set(Math.cos(a) * 11.15, 4.1, Math.sin(a) * 11.15);
+      const crossBeam = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.34, 11.6), trussMat);
+      crossBeam.position.set(Math.cos(a) * 5.8, 7.55, Math.sin(a) * 5.8);
+      crossBeam.rotation.y = -a + Math.PI / 2;
+      this.showroomBayGroup.add(pillar, hazardBand, strip, crossBeam);
     }
-    this.showroomBayGroup.add(bayFloor, bayRing, bayWall);
+    this.showroomBayGroup.add(bayFloor, bayRing, bayOuterRing, bayWall);
     this.showroomBayGroup.visible = false;
     this.scene.add(this.showroomBayGroup);
 
@@ -2415,7 +2456,8 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     isBreakerSpot: boolean;
     isAccidentSignSpot: boolean;
   } {
-    const wrapped = ((dist % TOTAL_CYCLE_METERS) + TOTAL_CYCLE_METERS) % TOTAL_CYCLE_METERS;
+    const shifted = dist + this.zoneDistOffset;
+    const wrapped = ((shifted % TOTAL_CYCLE_METERS) + TOTAL_CYCLE_METERS) % TOTAL_CYCLE_METERS;
     let accum = 0;
     let idx = 0;
     for (let i = 0; i < ZONE_SEQUENCE.length; i++) {
@@ -2467,36 +2509,229 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     };
   }
 
-  private getRoadCenterX(dist: number): number {
+  private getZoneArchetype(biome: BiomeId): ZoneArchetype {
+    if (
+      biome === 'airport_corridor' ||
+      biome === 'metropolis' ||
+      biome === 'delhi_capital' ||
+      biome === 'hyderabad_charminar' ||
+      biome === 'kolkata_howrah' ||
+      biome === 'mumbai_gateway'
+    ) {
+      return 'airport_city';
+    }
+    if (
+      biome === 'temple_town' ||
+      biome === 'agra_taj' ||
+      biome === 'jaipur_pink' ||
+      biome === 'amritsar_golden' ||
+      biome === 'farmlands' ||
+      biome === 'gujarat_kutch'
+    ) {
+      return 'heritage_plains';
+    }
+    if (
+      biome === 'mountain_ghats' ||
+      biome === 'himalayas' ||
+      biome === 'snow_peaks' ||
+      biome === 'tea_hills' ||
+      biome === 'ladakh_pangong' ||
+      biome === 'forest' ||
+      biome === 'jungle'
+    ) {
+      return 'hills_ghat';
+    }
+    return 'coastal_plains';
+  }
+
+  private isFlatZoneBiome(biome: BiomeId): boolean {
+    const arch = this.getZoneArchetype(biome);
+    if (arch === 'airport_city') return true;
     return (
-      Math.sin(dist * 0.0155) * 29.0 +
-      Math.sin(dist * 0.0068 + 1.1) * 38.0 +
-      Math.cos(dist * 0.020) * 7.5
+      biome === 'temple_town' ||
+      biome === 'agra_taj' ||
+      biome === 'amritsar_golden' ||
+      biome === 'gujarat_kutch' ||
+      biome === 'farmlands' ||
+      biome === 'coastal_port' ||
+      biome === 'sea_beach' ||
+      biome === 'kerala_backwaters'
     );
+  }
+
+  private ensureRoadSegmentsThrough(targetDist: number): void {
+    while (
+      this.roadSegments.length === 0 ||
+      this.roadSegments[this.roadSegments.length - 1].endDist < targetDist + 650
+    ) {
+      const prev = this.roadSegments[this.roadSegments.length - 1];
+      const prevLen = prev ? Math.max(1, prev.endDist - prev.startDist) : 0;
+      const startDist = prev ? prev.endDist : -120;
+      const startX = prev ? prev.startX + prevLen * 0.5 * (prev.startSlope + prev.endSlope) : 0;
+      const startY = prev ? prev.startY + prevLen * 0.5 * (prev.startPitch + prev.endPitch) : 0;
+      const startSlope = prev ? prev.endSlope : 0;
+      const startPitch = prev ? prev.endPitch : 0;
+
+      const span = this.getBiomeSpanAt(startDist + 80);
+      const arch = span.archetype;
+      const roll = Math.random();
+
+      let shape: RoadShapeType;
+      let length: number;
+      let endSlope = 0;
+      let endPitch = 0;
+      let bridgePeakY = 0;
+      let maxBankRad = 0;
+
+      if (arch === 'airport_city') {
+        // Strictly flat, readable long straights & ultra-gentle sweeps (NO erratic bends or climbs)
+        if (Math.abs(startSlope) > 0.04 || roll < 0.72) {
+          shape = 'straight';
+          length = 560 + Math.round(Math.random() * 260);
+          endSlope = 0;
+        } else {
+          shape = 'gentle_sweep';
+          length = 480 + Math.round(Math.random() * 180);
+          endSlope = (Math.random() > 0.5 ? 1 : -1) * (0.09 + Math.random() * 0.06);
+        }
+        endPitch = -startPitch * 0.5;
+        if (Math.abs(startY) < 1.5) endPitch = 0;
+      } else if (arch === 'hills_ghat') {
+        // Sweeping mountain ghat climbs, banked corners & straightaways
+        if (roll < 0.22 || Math.abs(startSlope) > 0.28) {
+          shape = 'straight';
+          length = 380 + Math.round(Math.random() * 160);
+          endSlope = 0;
+        } else if (roll < 0.54) {
+          shape = 'banking_curve';
+          length = 440 + Math.round(Math.random() * 180);
+          const dir = Math.random() > 0.5 ? 1 : -1;
+          endSlope = dir * (0.2 + Math.random() * 0.11);
+          maxBankRad = -dir * 0.065;
+        } else if (roll < 0.8) {
+          shape = 'gentle_sweep';
+          length = 460 + Math.round(Math.random() * 180);
+          const dir = Math.random() > 0.5 ? 1 : -1;
+          endSlope = dir * (0.14 + Math.random() * 0.1);
+          maxBankRad = -dir * 0.035;
+        } else {
+          shape = 'gradual_incline_bridge';
+          length = 440 + Math.round(Math.random() * 160);
+          endSlope = startSlope * 0.4;
+          bridgePeakY = 10 + Math.random() * 9;
+        }
+        const targetElev = THREE.MathUtils.clamp(startY, -12, 34);
+        const wantDeltaY = (Math.random() - 0.48) * 14;
+        const clampedTargetY = THREE.MathUtils.clamp(targetElev + wantDeltaY, -10, 38);
+        endPitch = THREE.MathUtils.clamp((clampedTargetY - startY) / Math.max(300, length), -0.055, 0.055);
+      } else {
+        // Heritage Plains & Coastal Plains: predominantly straightaways, gentle sweeps & occasional smooth bridge
+        if (Math.abs(startSlope) > 0.12 || roll < 0.52) {
+          shape = 'straight';
+          length = 520 + Math.round(Math.random() * 260);
+          endSlope = 0;
+          endPitch = Math.abs(startY) > 1.5 ? THREE.MathUtils.clamp(-startY / length, -0.03, 0.03) : 0;
+        } else if (roll < 0.84) {
+          shape = 'gentle_sweep';
+          length = 460 + Math.round(Math.random() * 200);
+          const dir = Math.random() > 0.5 ? 1 : -1;
+          endSlope = dir * (0.11 + Math.random() * 0.08);
+          maxBankRad = -dir * 0.025;
+          endPitch = 0;
+        } else {
+          shape = 'gradual_incline_bridge';
+          length = 460 + Math.round(Math.random() * 140);
+          endSlope = 0;
+          endPitch = 0;
+          bridgePeakY = 8.5 + Math.random() * 5.5;
+        }
+      }
+
+      if (this.isFlatZoneBiome(span.biome)) {
+        bridgePeakY = 0;
+        endPitch = Math.abs(startY) > 0.5 ? THREE.MathUtils.clamp(-startY / length, -0.025, 0.025) : 0;
+      }
+
+      this.roadSegments.push({
+        startDist,
+        endDist: startDist + length,
+        shape,
+        startX,
+        startY,
+        startSlope,
+        endSlope,
+        startPitch,
+        endPitch,
+        bridgePeakY,
+        maxBankRad,
+      });
+    }
+  }
+
+  private findRoadSegAt(dist: number): RoadSplineSeg {
+    this.ensureRoadSegmentsThrough(dist + 200);
+    if (dist < this.roadSegments[0].startDist) return this.roadSegments[0];
+    let lo = 0;
+    let hi = this.roadSegments.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const seg = this.roadSegments[mid];
+      if (dist < seg.startDist) {
+        hi = mid - 1;
+      } else if (dist >= seg.endDist) {
+        lo = mid + 1;
+      } else {
+        return seg;
+      }
+    }
+    return this.roadSegments[this.roadSegments.length - 1];
+  }
+
+  private getRoadCenterX(dist: number): number {
+    const seg = this.findRoadSegAt(dist);
+    const len = Math.max(1, seg.endDist - seg.startDist);
+    const u = THREE.MathUtils.clamp((dist - seg.startDist) / len, 0, 1);
+    const ds = seg.endSlope - seg.startSlope;
+    return seg.startX + len * (seg.startSlope * u + ds * (0.5 * u - Math.sin(Math.PI * u) / (2 * Math.PI)));
   }
 
   private getRoadSlopeTangent(dist: number): number {
-    return (
-      Math.cos(dist * 0.0155) * 29.0 * 0.0155 +
-      Math.cos(dist * 0.0068 + 1.1) * 38.0 * 0.0068 -
-      Math.sin(dist * 0.020) * 7.5 * 0.020
-    );
+    const seg = this.findRoadSegAt(dist);
+    const len = Math.max(1, seg.endDist - seg.startDist);
+    const u = THREE.MathUtils.clamp((dist - seg.startDist) / len, 0, 1);
+    const ease = 0.5 - 0.5 * Math.cos(Math.PI * u);
+    return seg.startSlope + (seg.endSlope - seg.startSlope) * ease;
   }
 
   private getRoadHeightY(dist: number): number {
-    return (
-      Math.sin(dist * 0.0078) * 10.5 +
-      Math.cos(dist * 0.0038 + 0.7) * 13.0 +
-      Math.sin(dist * 0.0165) * 2.1
-    );
+    const seg = this.findRoadSegAt(dist);
+    const len = Math.max(1, seg.endDist - seg.startDist);
+    const u = THREE.MathUtils.clamp((dist - seg.startDist) / len, 0, 1);
+    const dp = seg.endPitch - seg.startPitch;
+    const baseY =
+      seg.startY + len * (seg.startPitch * u + dp * (0.5 * u - Math.sin(Math.PI * u) / (2 * Math.PI)));
+    const bridgeY =
+      seg.bridgePeakY > 0 ? seg.bridgePeakY * (0.5 - 0.5 * Math.cos(2 * Math.PI * u)) : 0;
+    return baseY + bridgeY;
   }
 
   private getRoadPitchTangent(dist: number): number {
-    return (
-      Math.cos(dist * 0.0078) * 10.5 * 0.0078 -
-      Math.sin(dist * 0.0038 + 0.7) * 13.0 * 0.0038 +
-      Math.cos(dist * 0.0165) * 2.1 * 0.0165
-    );
+    const seg = this.findRoadSegAt(dist);
+    const len = Math.max(1, seg.endDist - seg.startDist);
+    const u = THREE.MathUtils.clamp((dist - seg.startDist) / len, 0, 1);
+    const ease = 0.5 - 0.5 * Math.cos(Math.PI * u);
+    const basePitch = seg.startPitch + (seg.endPitch - seg.startPitch) * ease;
+    const bridgePitch =
+      seg.bridgePeakY > 0 ? (seg.bridgePeakY * Math.PI / len) * Math.sin(2 * Math.PI * u) : 0;
+    return basePitch + bridgePitch;
+  }
+
+  private getRoadBankAngle(dist: number): number {
+    const seg = this.findRoadSegAt(dist);
+    if (Math.abs(seg.maxBankRad) < 0.001) return 0;
+    const len = Math.max(1, seg.endDist - seg.startDist);
+    const u = THREE.MathUtils.clamp((dist - seg.startDist) / len, 0, 1);
+    return seg.maxBankRad * Math.sin(Math.PI * u);
   }
 
   private pickRandomStartHour(): number {
@@ -2504,6 +2739,21 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     const chosen = candidates[Math.floor(Math.random() * candidates.length)] ?? START_DAY_HOURS[1];
     this.lastStartHour = chosen;
     return chosen;
+  }
+
+  private resolveZoneBiomeForState(state: IndiaStateSpec, indexInSeq: number): BiomeId {
+    // Rotate metro states into Airport Corridor so players reliably encounter full Airport Outskirts zones
+    const isMetroCorridorState =
+      state.id === 'delhi' ||
+      state.id === 'haryana' ||
+      state.id === 'karnataka' ||
+      state.id === 'telangana' ||
+      state.id === 'maharashtra' ||
+      state.id === 'west_bengal';
+    if (isMetroCorridorState && indexInSeq % 2 === 1) {
+      return 'airport_corridor';
+    }
+    return state.terrainBiome;
   }
 
   private pickNextNeighborState(currentId: string, prevId: string | null): IndiaStateSpec {
@@ -2516,13 +2766,11 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
       return INDIA_STATES_AND_UTS[Math.floor(Math.random() * INDIA_STATES_AND_UTS.length)];
     }
 
-    // Prefer unvisited real geographical neighbors so players traverse ALL 28 States + 8 UTs naturally
     const unvisited = neighborSpecs.filter((s) => !this.visitedStateIds.has(s.id));
     if (unvisited.length > 0) {
       return unvisited[Math.floor(Math.random() * unvisited.length)];
     }
 
-    // Otherwise avoid immediate backtrack when possible
     const nonBacktrack = prevId ? neighborSpecs.filter((s) => s.id !== prevId) : neighborSpecs;
     const pool = nonBacktrack.length > 0 ? nonBacktrack : neighborSpecs;
     return pool[Math.floor(Math.random() * pool.length)];
@@ -2540,62 +2788,112 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     this.enteredStateIds.add(startState.id);
 
     this.biomeSpans = [];
-    let cursor = -100;
+    let cursor = -120;
     let prevId: string | null = null;
     let curState = startState;
+    let curBiome = this.resolveZoneBiomeForState(curState, 0);
 
-    // Seed initial neighbor-to-neighbor journey across India (expanded seamlessly in ensureBiomesThrough)
-    for (let i = 0; i < 14; i++) {
-      const len = i === 0 ? 680 : 620 + Math.round(Math.random() * 240);
+    // Each zone lasts 3,200 to 5,800 units (+ 500-unit transition strip) -> zero rapid switching
+    for (let i = 0; i < 6; i++) {
+      const next = this.pickNextNeighborState(curState.id, prevId);
+      const nextBiome = this.resolveZoneBiomeForState(next, i + 1);
+      const coreLen = 3200 + Math.round(Math.random() * 2600);
+      const coreEnd = cursor + coreLen;
+      const end = coreEnd + TRANSITION_STRIP_METERS;
       this.biomeSpans.push({
         start: cursor,
-        end: cursor + len,
-        biome: curState.terrainBiome,
+        coreEnd,
+        end,
+        biome: curBiome,
+        nextBiome,
         stateId: curState.id,
+        nextStateId: next.id,
+        archetype: this.getZoneArchetype(curBiome),
       });
       this.visitedStateIds.add(curState.id);
-      cursor += len;
-      if (i < 13) {
-        const next = this.pickNextNeighborState(curState.id, prevId);
-        prevId = curState.id;
-        curState = next;
-      }
+      cursor = end;
+      prevId = curState.id;
+      curState = next;
+      curBiome = nextBiome;
     }
     this.prevStateCursorId = prevId;
     this.stateCursorId = curState.id;
     this.currentStateId = startState.id;
-    this.currentBiomeId = startState.terrainBiome;
+    this.currentBiomeId = this.biomeSpans[0].biome;
   }
 
   private ensureBiomesThrough(targetDist: number): void {
-    while (this.biomeSpans.length === 0 || this.biomeSpans[this.biomeSpans.length - 1].end < targetDist + 600) {
+    while (
+      this.biomeSpans.length === 0 ||
+      this.biomeSpans[this.biomeSpans.length - 1].end < targetDist + 2400
+    ) {
       const last = this.biomeSpans[this.biomeSpans.length - 1];
-      const baseId = last ? last.stateId : this.stateCursorId;
+      const baseId = last ? last.nextStateId : this.stateCursorId;
+      const curState = INDIA_STATE_MAP[baseId] ?? INDIA_STATES_AND_UTS[0];
       const nextState = this.pickNextNeighborState(baseId, this.prevStateCursorId);
+      const curBiome = last ? last.nextBiome : this.resolveZoneBiomeForState(curState, 0);
+      const nextBiome = this.resolveZoneBiomeForState(nextState, this.biomeSpans.length + 1);
+
       this.prevStateCursorId = baseId;
       this.stateCursorId = nextState.id;
+      this.visitedStateIds.add(curState.id);
       this.visitedStateIds.add(nextState.id);
-      const start = last ? last.end : -100;
-      const len = 620 + Math.round(Math.random() * 240);
+
+      const start = last ? last.end : -120;
+      const coreLen = 3200 + Math.round(Math.random() * 2600);
+      const coreEnd = start + coreLen;
+      const end = coreEnd + TRANSITION_STRIP_METERS;
       this.biomeSpans.push({
         start,
-        end: start + len,
-        biome: nextState.terrainBiome,
-        stateId: nextState.id,
+        coreEnd,
+        end,
+        biome: curBiome,
+        nextBiome,
+        stateId: curState.id,
+        nextStateId: nextState.id,
+        archetype: this.getZoneArchetype(curBiome),
       });
     }
   }
 
   private getBiomeSpanAt(dist: number): BiomeSpan {
     if (this.biomeSpans.length === 0) {
-      return { start: -100, end: 1500, biome: 'temple_town', stateId: 'odisha' };
+      return {
+        start: -120,
+        coreEnd: 3800,
+        end: 4300,
+        biome: 'temple_town',
+        nextBiome: 'coastal_port',
+        stateId: 'odisha',
+        nextStateId: 'andhra_pradesh',
+        archetype: 'heritage_plains',
+      };
     }
     if (dist < this.biomeSpans[0].start) return this.biomeSpans[0];
     this.ensureBiomesThrough(dist);
     for (const span of this.biomeSpans) {
       if (dist >= span.start && dist < span.end) return span;
     }
-    return this.biomeSpans[0];
+    return this.biomeSpans[this.biomeSpans.length - 1];
+  }
+
+  private getTransitionInfoAt(dist: number): {
+    span: BiomeSpan;
+    activeBiome: BiomeId;
+    nextBiome: BiomeId;
+    transitionT: number;
+  } {
+    const span = this.getBiomeSpanAt(dist);
+    if (dist <= span.coreEnd) {
+      return { span, activeBiome: span.biome, nextBiome: span.nextBiome, transitionT: 0 };
+    }
+    const rawT = THREE.MathUtils.clamp(
+      (dist - span.coreEnd) / Math.max(1, span.end - span.coreEnd),
+      0,
+      1
+    );
+    const transitionT = rawT * rawT * (3 - 2 * rawT);
+    return { span, activeBiome: span.biome, nextBiome: span.nextBiome, transitionT };
   }
 
   private getStateAt(dist: number): IndiaStateSpec {
@@ -2605,12 +2903,43 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
 
   private getNextStateAfter(dist: number): IndiaStateSpec {
     const span = this.getBiomeSpanAt(dist);
-    const nextSpan = this.getBiomeSpanAt(span.end + 5);
-    return INDIA_STATE_MAP[nextSpan.stateId] ?? INDIA_STATES_AND_UTS[0];
+    return INDIA_STATE_MAP[span.nextStateId] ?? INDIA_STATES_AND_UTS[0];
   }
 
   private getBiomeAt(dist: number): BiomeId {
     return this.getBiomeSpanAt(dist).biome;
+  }
+
+  private getSingleBiomeProfile(biome: BiomeId): {
+    leftMidY: number;
+    leftOutY: number;
+    rightMidY: number;
+    rightOutY: number;
+  } {
+    if (biome === 'mountain_ghats') {
+      return { leftMidY: 5.5, leftOutY: 36.0, rightMidY: -3.2, rightOutY: -22.0 };
+    }
+    if (biome === 'tea_hills') {
+      return { leftMidY: 4.2, leftOutY: 26.0, rightMidY: 1.8, rightOutY: 11.5 };
+    }
+    if (biome === 'himalayas' || biome === 'snow_peaks') {
+      return { leftMidY: 3.8, leftOutY: 28.0, rightMidY: 3.2, rightOutY: 24.0 };
+    }
+    if (biome === 'ladakh_pangong') {
+      return { leftMidY: 4.4, leftOutY: 30.0, rightMidY: -0.95, rightOutY: -1.4 };
+    }
+    if (
+      biome === 'river_fountains' ||
+      biome === 'sea_beach' ||
+      biome === 'coastal_port' ||
+      biome === 'mumbai_gateway' ||
+      biome === 'kolkata_howrah' ||
+      biome === 'kerala_backwaters'
+    ) {
+      return { leftMidY: -0.04, leftOutY: 0.08, rightMidY: -0.88, rightOutY: -1.25 };
+    }
+    // Flat Airport / City Outskirts & Heritage Plains
+    return { leftMidY: -0.04, leftOutY: 0.06, rightMidY: -0.04, rightOutY: 0.06 };
   }
 
   private getTerrainProfileAt(dist: number): {
@@ -2620,58 +2949,26 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     rightMidY: number;
     rightOutY: number;
   } {
-    const span = this.getBiomeSpanAt(dist);
-    const biome = span.biome;
-    // Smooth blend into/out of elevation biomes across 28m boundaries so adjacent segments seal seamlessly
-    const edgeDist = Math.min(dist - span.start, span.end - dist);
-    const blend = THREE.MathUtils.clamp(edgeDist / 28, 0, 1);
-
-    let leftMidY = -0.04;
-    let leftOutY = 0.08;
-    let rightMidY = -0.04;
-    let rightOutY = 0.08;
-
-    if (biome === 'mountain_ghats') {
-      leftMidY = THREE.MathUtils.lerp(-0.04, 4.4, blend);
-      leftOutY = THREE.MathUtils.lerp(0.08, 21.0, blend);
-      rightMidY = THREE.MathUtils.lerp(-0.04, -2.5, blend);
-      rightOutY = THREE.MathUtils.lerp(0.08, -16.5, blend);
-    } else if (biome === 'tea_hills') {
-      leftMidY = THREE.MathUtils.lerp(-0.04, 3.6, blend);
-      leftOutY = THREE.MathUtils.lerp(0.08, 16.0, blend);
-      rightMidY = THREE.MathUtils.lerp(-0.04, 1.4, blend);
-      rightOutY = THREE.MathUtils.lerp(0.08, 7.6, blend);
-    } else if (
-      biome === 'river_fountains' ||
-      biome === 'sea_beach' ||
-      biome === 'coastal_port' ||
-      biome === 'mumbai_gateway' ||
-      biome === 'kolkata_howrah' ||
-      biome === 'ladakh_pangong' ||
-      biome === 'kerala_backwaters'
-    ) {
-      // Depress terrain below the water ribbon so zero z-fighting occurs
-      rightMidY = THREE.MathUtils.lerp(-0.04, -0.85, blend);
-      rightOutY = THREE.MathUtils.lerp(0.08, -1.15, blend);
+    const { activeBiome, nextBiome, transitionT } = this.getTransitionInfoAt(dist);
+    const p0 = this.getSingleBiomeProfile(activeBiome);
+    if (transitionT <= 0.001 || activeBiome === nextBiome) {
+      return { biome: activeBiome, ...p0 };
     }
-
-    return { biome, leftMidY, leftOutY, rightMidY, rightOutY };
+    const p1 = this.getSingleBiomeProfile(nextBiome);
+    return {
+      biome: transitionT < 0.5 ? activeBiome : nextBiome,
+      leftMidY: THREE.MathUtils.lerp(p0.leftMidY, p1.leftMidY, transitionT),
+      leftOutY: THREE.MathUtils.lerp(p0.leftOutY, p1.leftOutY, transitionT),
+      rightMidY: THREE.MathUtils.lerp(p0.rightMidY, p1.rightMidY, transitionT),
+      rightOutY: THREE.MathUtils.lerp(p0.rightOutY, p1.rightOutY, transitionT),
+    };
   }
 
-  private getTerrainNoiseY(
-    dist: number,
-    sideOffset: number,
-    halfW: number,
-    biome: BiomeId,
-    edgeBlend: number
-  ): number {
-    const absOff = Math.abs(sideOffset);
-    // Keep the road shoulder flat (<= halfW + 4.5m) so props, walls, and curbs never float or bury
-    if (absOff <= halfW + 4.5) return 0;
-    const rampT = THREE.MathUtils.clamp((absOff - (halfW + 4.5)) / 24, 0, 1);
-    const ramp = rampT * rampT * (3 - 2 * rampT);
-
-    // Keep depressed river/ocean beds smooth on the right side so sand never pokes above water
+  private getSingleBiomeNoiseAmp(biome: BiomeId, sideOffset: number): {
+    fbmAmp: number;
+    ridgeAmp: number;
+    freq: number;
+  } {
     if (
       sideOffset > 0 &&
       (biome === 'river_fountains' ||
@@ -2682,70 +2979,77 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
         biome === 'ladakh_pangong' ||
         biome === 'kerala_backwaters')
     ) {
-      return 0;
+      return { fbmAmp: 0, ridgeAmp: 0, freq: 0.036 };
     }
-
-    let fbmAmp = 0.75;
-    let ridgeAmp = 0.0;
-    let freq = 0.036;
+    if (this.isFlatZoneBiome(biome) || biome === 'metropolis' || biome === 'delhi_capital' || biome === 'hyderabad_charminar' || biome === 'airport_corridor') {
+      return { fbmAmp: 0, ridgeAmp: 0, freq: 0.034 };
+    }
     if (biome === 'mountain_ghats') {
-      fbmAmp = sideOffset < 0 ? 3.4 : 1.9;
-      ridgeAmp = sideOffset < 0 ? 4.2 : 1.2;
-      freq = 0.044;
-    } else if (biome === 'himalayas' || biome === 'snow_peaks' || biome === 'ladakh_pangong') {
-      fbmAmp = 2.6;
-      ridgeAmp = 3.6;
-      freq = 0.042;
-    } else if (biome === 'desert' || biome === 'jaipur_pink') {
-      fbmAmp = 2.7;
-      ridgeAmp = 0.45;
-      freq = 0.034;
-    } else if (biome === 'tea_hills') {
-      fbmAmp = 1.9;
-      ridgeAmp = 0.4;
-      freq = 0.038;
-    } else if (biome === 'forest' || biome === 'jungle') {
-      fbmAmp = 1.45;
-      ridgeAmp = 0.25;
-      freq = 0.036;
-    } else if (
-      biome === 'metropolis' ||
-      biome === 'airport_corridor' ||
-      biome === 'coastal_port' ||
-      biome === 'farmlands' ||
-      biome === 'agra_taj' ||
-      biome === 'delhi_capital' ||
-      biome === 'mumbai_gateway' ||
-      biome === 'hyderabad_charminar' ||
-      biome === 'amritsar_golden' ||
-      biome === 'kolkata_howrah' ||
-      biome === 'gujarat_kutch'
-    ) {
-      return 0;
-    } else if (biome === 'river_fountains' || biome === 'sea_beach' || biome === 'kerala_backwaters') {
-      fbmAmp = 0.55;
+      return {
+        fbmAmp: sideOffset < 0 ? 4.2 : 2.1,
+        ridgeAmp: sideOffset < 0 ? 5.6 : 1.4,
+        freq: 0.04,
+      };
     }
+    if (biome === 'himalayas' || biome === 'snow_peaks' || biome === 'ladakh_pangong') {
+      return { fbmAmp: 3.4, ridgeAmp: 4.8, freq: 0.038 };
+    }
+    if (biome === 'desert' || biome === 'jaipur_pink') {
+      return { fbmAmp: 2.2, ridgeAmp: 0.4, freq: 0.032 };
+    }
+    if (biome === 'tea_hills') {
+      return { fbmAmp: 2.2, ridgeAmp: 0.55, freq: 0.036 };
+    }
+    if (biome === 'forest' || biome === 'jungle') {
+      return { fbmAmp: 1.4, ridgeAmp: 0.25, freq: 0.036 };
+    }
+    return { fbmAmp: 0.45, ridgeAmp: 0, freq: 0.034 };
+  }
 
-    const wx = sideOffset * freq;
-    const wz = dist * freq * 0.72;
+  private getTerrainNoiseY(
+    dist: number,
+    sideOffset: number,
+    halfW: number,
+    biome: BiomeId,
+    nextBiome: BiomeId,
+    transitionT: number
+  ): number {
+    const absOff = Math.abs(sideOffset);
+    // Keep Band 1 roadside shelf flat (<= 19m) so signs/guardrails/parking bays sit cleanly
+    if (absOff <= Math.max(18.5, halfW + 5.5)) return 0;
+    const rampT = THREE.MathUtils.clamp((absOff - Math.max(18.5, halfW + 5.5)) / 36, 0, 1);
+    const ramp = rampT * rampT * (3 - 2 * rampT);
+
+    const a0 = this.getSingleBiomeNoiseAmp(biome, sideOffset);
+    const a1 =
+      transitionT > 0.001
+        ? this.getSingleBiomeNoiseAmp(nextBiome, sideOffset)
+        : a0;
+    const fbmAmp = THREE.MathUtils.lerp(a0.fbmAmp, a1.fbmAmp, transitionT);
+    const ridgeAmp = THREE.MathUtils.lerp(a0.ridgeAmp, a1.ridgeAmp, transitionT);
+    if (fbmAmp <= 0.001 && ridgeAmp <= 0.001) return 0;
+
+    const wx = sideOffset * a0.freq * 0.45;
+    const wz = dist * a0.freq * 0.65;
     const f = fbmNoise2D(wx, wz, 3) * fbmAmp;
-    const r = ridgeAmp > 0 ? (ridgedNoise2D(wx * 0.92 + 13.7, wz * 0.92 - 7.3, 3) - 0.35) * ridgeAmp : 0;
-    return (f + r) * ramp * edgeBlend;
+    const r =
+      ridgeAmp > 0
+        ? (ridgedNoise2D(wx * 0.92 + 13.7, wz * 0.92 - 7.3, 3) - 0.35) * ridgeAmp
+        : 0;
+    return (f + r) * ramp;
   }
 
   private getTerrainSurfaceY(dist: number, sideOffset: number, halfW: number): number {
-    const span = this.getBiomeSpanAt(dist);
-    const edgeDist = Math.min(dist - span.start, span.end - dist);
-    const blend = THREE.MathUtils.clamp(edgeDist / 28, 0, 1);
+    const { activeBiome, nextBiome, transitionT } = this.getTransitionInfoAt(dist);
     const prof = this.getTerrainProfileAt(dist);
     const absOff = Math.abs(sideOffset);
     if (absOff <= halfW) return 0;
-    const midOff = halfW + 14;
-    const outOff = halfW + 58;
+    const midOff = halfW + 38;
+    const outOff = halfW + 180;
     let baseY: number;
     if (sideOffset < 0) {
       if (absOff <= midOff) {
-        const t = (absOff - halfW) / 14;
+        const t = (absOff - halfW) / 38;
         baseY = THREE.MathUtils.lerp(-0.04, prof.leftMidY, t);
       } else {
         const t = THREE.MathUtils.clamp((absOff - midOff) / (outOff - midOff), 0, 1);
@@ -2753,14 +3057,14 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
       }
     } else {
       if (absOff <= midOff) {
-        const t = (absOff - halfW) / 14;
+        const t = (absOff - halfW) / 38;
         baseY = THREE.MathUtils.lerp(-0.04, prof.rightMidY, t);
       } else {
         const t = THREE.MathUtils.clamp((absOff - midOff) / (outOff - midOff), 0, 1);
         baseY = THREE.MathUtils.lerp(prof.rightMidY, prof.rightOutY, t);
       }
     }
-    return baseY + this.getTerrainNoiseY(dist, sideOffset, halfW, span.biome, blend);
+    return baseY + this.getTerrainNoiseY(dist, sideOffset, halfW, activeBiome, nextBiome, transitionT);
   }
 
   private resetWorldObjects(): void {
@@ -2771,7 +3075,9 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     this.props.forEach((p) => this.scene.remove(p.rig.root));
     this.props = [];
 
+    this.roadSegments = [];
     this.initBiomeSequence();
+    this.ensureRoadSegmentsThrough(this.playerDistance + BAND3_HORIZON_METERS + 400);
     this.spawnedSpanMilestones.clear();
     this.trainActiveSpanStart = -99999;
     this.shipActiveSpanStart = -99999;
@@ -2794,6 +3100,7 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     const isGarage = this.phase === 'garage';
     this.nextPropDist = this.playerDistance + (isGarage ? 24 : 12);
     this.nextPoleDist = this.playerDistance + (isGarage ? 28 : 18);
+    this.nextHorizonPropDist = this.playerDistance + 20;
     this.nextTrafficDist = this.playerDistance + (isGarage ? 74 : 42);
     this.nextOncomingDist = this.playerDistance + (isGarage ? 90 : 28);
     this.nextCattleDist = this.playerDistance + 220;
@@ -2801,11 +3108,11 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     this.lastConnectedRoadDist = -999;
 
     this.hills.forEach((h, idx) => {
-      h.distance = this.playerDistance + Math.floor(idx / 2) * 34;
+      h.distance = this.playerDistance + Math.floor(idx / 2) * 68;
     });
 
     this.updateRoadSegments();
-    this.populateAhead(265);
+    this.populateAhead(BAND3_HORIZON_METERS);
   }
 
   public selectBike(bikeId: BikeClassId): void {
@@ -2854,11 +3161,27 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
   public setBikeLiveries(liveries: Record<BikeClassId, LiveryId>): void {
     this.bikeLiveries = { ...this.bikeLiveries, ...liveries };
     (Object.keys(this.playerRigs) as BikeClassId[]).forEach((id) => {
+      const rig = this.playerRigs[id];
       const livId = this.bikeLiveries[id] ?? 'factory';
       const targetColor = livId === 'factory' ? BIKE_SPECS[id].bodyColor : LIVERIES[livId].bodyColor;
-      this.playerRigs[id].paintMat.color.setHex(targetColor);
+      rig.paintMat.color.setHex(targetColor);
+      if (rig.extraPaintMats) {
+        for (const m of rig.extraPaintMats) m.color.setHex(targetColor);
+      }
     });
     this.emitHudSnapshot();
+  }
+
+  public setCustomColor(color: number | null): void {
+    const id = this.selectedBike;
+    const rig = this.playerRigs[id];
+    if (rig && rig.paintMat) {
+      const targetColor = color ?? BIKE_SPECS[id].bodyColor;
+      rig.paintMat.color.setHex(targetColor);
+      if (rig.extraPaintMats) {
+        for (const m of rig.extraPaintMats) m.color.setHex(targetColor);
+      }
+    }
   }
 
   private setHighwaySceneryVisible(visible: boolean): void {
@@ -2962,17 +3285,63 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     this.steeringSensitivity = THREE.MathUtils.clamp(sens, 0.5, 2.0);
   }
 
+  public setAudioMix(master: number, sfx: number): void {
+    this.audio.setVolumeScale(THREE.MathUtils.clamp(master * sfx, 0, 1));
+  }
+
+  public setMusicMix(
+    enabled: boolean,
+    musicVolume: number,
+    customTrackActive: boolean,
+    inRace: boolean
+  ): void {
+    this.audio.setMusicMix(enabled, musicVolume, customTrackActive, inRace);
+  }
+
+  public unlockAudio(): void {
+    this.audio.unlock();
+  }
+
+  public setPreferredRoadZone(zoneId: RoadZoneId): void {
+    this.preferredRoadZone = zoneId;
+    let offset = 0;
+    for (const z of ZONE_SEQUENCE) {
+      if (z === zoneId) break;
+      offset += ZONE_DEFINITIONS[z].lengthMeters;
+    }
+    this.zoneDistOffset = offset;
+    this.currentZoneId = zoneId;
+    if (this.phase === 'garage') {
+      this.resetWorldObjects();
+    }
+    this.emitHudSnapshot();
+  }
+
+  public setPreferredTimeOfDay(hours24: number): void {
+    this.preferredTimeOfDay = hours24;
+    if (hours24 >= 0 && this.phase === 'garage') {
+      this.timeHours24 = hours24;
+      this.applyDayNightCycle(this.timeHours24);
+    }
+  }
+
+  public setShadowsEnabled(enabled: boolean): void {
+    this.shadowsEnabled = enabled;
+    if (this.isSoftwareGl || !this.renderer) return;
+    this.renderer.shadowMap.enabled = enabled;
+  }
+
   public setGraphicsQuality(quality: 'low' | 'medium' | 'high'): void {
     if (this.isSoftwareGl || !this.renderer) return;
     if (quality === 'low') {
       this.renderer.shadowMap.enabled = false;
       this.renderer.setPixelRatio(1);
     } else if (quality === 'medium') {
-      this.renderer.shadowMap.enabled = true;
+      this.renderer.shadowMap.enabled = this.shadowsEnabled;
       if (this.sunLight) this.sunLight.shadow.mapSize.set(1024, 1024);
       this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     } else {
-      this.renderer.shadowMap.enabled = true;
+      this.renderer.shadowMap.enabled = this.shadowsEnabled;
       if (this.sunLight) this.sunLight.shadow.mapSize.set(2048, 2048);
       this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     }
@@ -3005,8 +3374,16 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     const targetRain = Math.min(1.5, sSpec.rainIntensity + pSpec.rainMult);
     const targetCloud = THREE.MathUtils.clamp(sSpec.cloudCoverage + pSpec.cloudAdd, 0.14, 0.96);
 
+    const isDryRallyBiome =
+      biome === 'desert' ||
+      biome === 'gujarat_kutch' ||
+      biome === 'jaipur_pink' ||
+      biome === 'ladakh_pangong' ||
+      biome === 'farmlands';
+    const targetDust = Math.min(1.0, sSpec.dustIntensity + (isDryRallyBiome ? 0.28 : 0));
+
     this.curRain = THREE.MathUtils.lerp(this.curRain, targetRain, alpha);
-    this.curDust = THREE.MathUtils.lerp(this.curDust, sSpec.dustIntensity, alpha);
+    this.curDust = THREE.MathUtils.lerp(this.curDust, targetDust, alpha);
     this.curSnow = THREE.MathUtils.lerp(this.curSnow, pSpec.snowIntensity, alpha);
     this.curLeaves = THREE.MathUtils.lerp(this.curLeaves, pSpec.leafIntensity, alpha);
     this.curSakura = THREE.MathUtils.lerp(this.curSakura, pSpec.sakuraIntensity, alpha);
@@ -3363,11 +3740,12 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     this.highBeamCooldown = 0;
     this.highBeamActiveTimer = 0;
 
-    // Randomize starting day-time part every run (Pre-Dawn / Dawn / Midday / Golden Hour / Dusk / Night)
-    this.timeHours24 = this.pickRandomStartHour();
+    // Use selected Time of Day or randomize across Indian daylight/night parts
+    this.timeHours24 =
+      this.preferredTimeOfDay >= 0 ? this.preferredTimeOfDay : this.pickRandomStartHour();
     const startDay = this.getDayTimeInfo();
     this.lastDayPhaseLabel = startDay.phaseLabel;
-    this.currentZoneId = 'national_highway';
+    this.currentZoneId = this.preferredRoadZone;
     this.lastEventText = null;
     this.lastEventTimer = 0;
     this.garagePlinth.visible = false;
@@ -3428,10 +3806,8 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
   }
 
   public returnToMainMenu(): void {
-    this.phase = 'menu';
-    this.setShowroomOpen(false);
-    this.resetWorldObjects();
-    this.emitHudSnapshot();
+    this.showroomOpen = false;
+    this.returnToGarage();
   }
 
   public returnToGarage(): void {
@@ -4094,7 +4470,7 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     this.textures.waterNormal.offset.y = (this.textures.waterNormal.offset.y - dt * 0.32) % 1;
 
     // 5. Update World, Traffic, Cattle, Transport Landmarks & Rivals
-    this.populateAhead(265);
+    this.populateAhead(BAND3_HORIZON_METERS);
     this.updateRoadSegments();
     this.updateHills();
     this.updateInstancedFoliage();
@@ -4117,6 +4493,7 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     this.wheelSpin -= (this.playerSpeedMs / (isCar ? 0.36 : 0.32)) * dt;
     const pSlope = this.getRoadSlopeTangent(this.playerDistance);
     const pPitch = this.getRoadPitchTangent(this.playerDistance);
+    const pBank = this.getRoadBankAngle(this.playerDistance);
     const pAng = Math.atan(pSlope);
     const pPitchAng = Math.atan(pPitch);
     const pRightX = Math.cos(pAng);
@@ -4126,12 +4503,12 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     const pFwdZ = -Math.cos(pAng) * Math.cos(pPitchAng);
 
     const bikeX = this.playerLaneX * pRightX;
-    const bikeY = Math.max(0, this.suspensionY);
+    const bikeY = Math.max(0, this.suspensionY) + this.playerLaneX * Math.sin(pBank);
     const bikeZ = this.playerLaneX * pRightZ;
 
     this.activePlayerRig.root.position.set(bikeX, bikeY, bikeZ);
     this.activePlayerRig.root.rotation.order = 'YXZ';
-    this.activePlayerRig.root.rotation.set(pPitchAng, -pAng, 0);
+    this.activePlayerRig.root.rotation.set(pPitchAng, -pAng, pBank);
     this.activePlayerRig.leanGroup.rotation.z = this.playerLean;
     if (isCar) {
       this.activePlayerRig.steerGroup.rotation.y = 0;
@@ -4139,10 +4516,15 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     } else {
       this.activePlayerRig.steerGroup.rotation.z = 0;
       this.activePlayerRig.steerGroup.rotation.y = -this.steerSmooth * 0.14;
-      const basePosture =
-        spec.id === 'sport' || spec.id === 'superbike' ? -0.52 : spec.id === 'cruiser' ? -0.16 : -0.32;
-      this.activePlayerRig.riderTorsoPivot.rotation.x = basePosture - this.riderTuck * 0.42;
-      this.activePlayerRig.riderTorsoPivot.rotation.z = this.playerLean * 0.28;
+      if (this.activePlayerRig.hasGltfRider) {
+        this.activePlayerRig.riderTorsoPivot.rotation.x = -this.riderTuck * 0.14;
+        this.activePlayerRig.riderTorsoPivot.rotation.z = this.playerLean * 0.16;
+      } else {
+        const basePosture =
+          spec.id === 'sport' || spec.id === 'superbike' ? -0.52 : spec.id === 'cruiser' ? -0.16 : -0.32;
+        this.activePlayerRig.riderTorsoPivot.rotation.x = basePosture - this.riderTuck * 0.42;
+        this.activePlayerRig.riderTorsoPivot.rotation.z = this.playerLean * 0.28;
+      }
     }
     this.activePlayerRig.frontWheel.rotation.x = this.wheelSpin;
     this.activePlayerRig.rearWheel.rotation.x = this.wheelSpin;
@@ -4150,10 +4532,16 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     // Directional Road-Spreading Headlights & Taillight Road Glow (zero circular blobs)
     const highBeamAlpha =
       this.highBeamActiveTimer > 0 ? Math.min(1, this.highBeamActiveTimer * 3.5) : 0;
-    this.activePlayerRig.headlightMat.emissiveIntensity =
-      0.28 + this.currentNightFactor * 2.8 + highBeamAlpha * 3.8;
-    this.activePlayerRig.taillightMat.emissiveIntensity =
-      0.65 + this.currentNightFactor * 2.1 + (brake ? 2.2 : 0);
+    const headEmissive = Math.min(2.0, 0.28 + this.currentNightFactor * 1.45 + highBeamAlpha * 1.65);
+    const tailEmissive = Math.min(2.0, 0.65 + this.currentNightFactor * 1.15 + (brake ? 1.1 : 0));
+    this.activePlayerRig.headlightMat.emissiveIntensity = headEmissive;
+    this.activePlayerRig.taillightMat.emissiveIntensity = tailEmissive;
+    if (this.activePlayerRig.extraHeadlightMats) {
+      for (const m of this.activePlayerRig.extraHeadlightMats) m.emissiveIntensity = headEmissive;
+    }
+    if (this.activePlayerRig.extraTaillightMats) {
+      for (const m of this.activePlayerRig.extraTaillightMats) m.emissiveIntensity = tailEmissive;
+    }
 
     if (this.activePlayerRig.roadLightSpread) {
       const sMat = this.activePlayerRig.roadLightSpread.material as THREE.MeshBasicMaterial;
@@ -4429,36 +4817,298 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
   }
 
   private populateAhead(horizonMeters: number): void {
-    const targetDist = this.playerDistance + horizonMeters;
+    const band3Target = this.playerDistance + horizonMeters;
+    const band1Target = this.playerDistance + Math.min(BAND1_MAX_AHEAD, horizonMeters);
+    const trafficTarget = this.playerDistance + Math.min(300, horizonMeters);
     const isGarageHub = this.phase === 'garage';
+
+    const band1Side = (side: -1 | 1, hw: number, absOff: number): number =>
+      side * THREE.MathUtils.clamp(absOff, Math.max(8.0, hw + 0.75), 18.0);
+    const band2Side = (side: -1 | 1, absOff: number): number =>
+      side * THREE.MathUtils.clamp(absOff, 25.0, 90.0);
+    const band3Side = (side: -1 | 1, absOff: number): number =>
+      side * THREE.MathUtils.clamp(absOff, 120.0, 450.0);
+
+    const spawnSpanOnce = (
+      span: BiomeSpan,
+      milestoneId: string,
+      targetDist: number,
+      kind: PropKind,
+      sideOffset: number,
+      rotY: number,
+      scale = 1
+    ) => {
+      const key = `${span.start}:${milestoneId}`;
+      if (!this.spawnedSpanMilestones.has(key) && targetDist >= span.start && targetDist <= span.end) {
+        this.spawnedSpanMilestones.add(key);
+        this.spawnProp(kind, targetDist, sideOffset, rotY, scale);
+      }
+    };
 
     if (
       this.gameMode === 'stage' &&
       !this.finishArchSpawned &&
       this.targetDistanceMeters > 0 &&
-      targetDist >= this.targetDistanceMeters
+      band3Target >= this.targetDistanceMeters
     ) {
       this.spawnProp('finish_arch', this.targetDistanceMeters, 0, 0);
       this.finishArchSpawned = true;
     }
 
-    // 1. Continuous electric poles with sagging wires along SH & District roads (skip left cliff walls)
-    while (this.nextPoleDist < targetDist) {
+    // 0. Band 3 Far/Horizon Layer (X: 120-450) & Long-Zone Landmarks/Gantries (spawned up to 860m ahead)
+    while (this.nextHorizonPropDist < band3Target) {
+      const hd = this.nextHorizonPropDist;
+      const span = this.getBiomeSpanAt(hd);
+      const biome = span.biome;
+      const arch = span.archetype;
+      const info = this.getZoneInfoAt(hd);
+      const hw = info.halfWidth;
+      const inTransition = hd > span.coreEnd;
+      const curStateSpec = INDIA_STATE_MAP[span.stateId];
+
+      // 500-unit transition boundary corridor signboard
+      if (inTransition) {
+        const nextSpec = INDIA_STATE_MAP[span.nextStateId];
+        spawnSpanOnce(
+          span,
+          `trans_sign_${span.coreEnd}`,
+          span.coreEnd + 160,
+          'direction_sign',
+          band1Side(-1, hw, Math.max(9.5, hw + 1.6)),
+          0
+        );
+        if (nextSpec && span.archetype !== this.getZoneArchetype(span.nextBiome)) {
+          spawnSpanOnce(
+            span,
+            `trans_gantry_${span.coreEnd}`,
+            span.coreEnd + 320,
+            'gantry',
+            0,
+            0
+          );
+        }
+      }
+
+      if (arch === 'airport_city') {
+        // Strict Airport / City Outskirts rules: Flat horizon, city skylines & airport complexes ONLY (NO mountains, NO forests)
+        if (biome === 'airport_corridor') {
+          const apAnchors = [span.start + 1020, span.start + 3100];
+          for (let aIdx = 0; aIdx < apAnchors.length; aIdx++) {
+            const apStart = apAnchors[aIdx];
+            if (apStart + 450 >= span.coreEnd) continue;
+            // Highway gantry signs strictly 500m ahead of the terminal complex
+            if (hd >= apStart - 560 && hd <= apStart + 520) {
+              spawnSpanOnce(span, `ap_gantry_${aIdx}`, apStart - 500, 'airport_gantry', 0, 0);
+              spawnSpanOnce(
+                span,
+                `ap_dir_${aIdx}`,
+                apStart - 500,
+                'direction_sign',
+                band1Side(-1, hw, 10.5),
+                0
+              );
+              spawnSpanOnce(
+                span,
+                `ap_term_${aIdx}`,
+                apStart + 180,
+                'airport_terminal',
+                band3Side(-1, 155),
+                0,
+                3.0
+              );
+              spawnSpanOnce(
+                span,
+                `ap_tower_${aIdx}`,
+                apStart + 310,
+                'airport_tower',
+                band3Side(-1, 205),
+                0,
+                2.85
+              );
+              spawnSpanOnce(
+                span,
+                `ap_hangar_${aIdx}`,
+                apStart + 110,
+                'airport_hangar',
+                band2Side(1, 56),
+                0,
+                1.25
+              );
+            }
+          }
+        }
+
+        // Distant Band 3 city skylines on outskirts (X: 210-390)
+        if (!inTransition && Math.floor(hd / 60) % 4 === 0) {
+          const skySide: -1 | 1 = Math.floor(hd / 240) % 2 === 0 ? -1 : 1;
+          const xDist = 220 + hash2D(hd, 19) * 150;
+          this.spawnProp('city_skyline', hd, band3Side(skySide, xDist), 0, 2.7 + hash2D(hd, 23) * 0.7);
+        }
+
+        if (curStateSpec && biome !== 'airport_corridor' && !inTransition) {
+          const mProp = curStateSpec.majorProp;
+          const isBridge = mProp === 'howrah_bridge';
+          if (mProp !== 'prayer_flags' && mProp !== 'kerala_houseboat' && mProp !== 'shikara_boat') {
+            spawnSpanOnce(
+              span,
+              `city_major_${curStateSpec.id}`,
+              span.start + 950,
+              mProp,
+              isBridge ? 0 : band3Side(1, 155),
+              isBridge ? 0 : -Math.PI / 2,
+              isBridge ? 1.0 : 3.2
+            );
+          }
+        }
+      } else if (arch === 'heritage_plains') {
+        // Heritage / Temple Zone (e.g. Konark): flat coastal plains, 500m approach signboards, parking bay, and monument at X: 120-250 scaled large (15-20s visibility)
+        const monAnchors = [span.start + 1050, span.start + 2950];
+        const heritageProp: PropKind =
+          biome === 'temple_town'
+            ? 'konark_wheel'
+            : biome === 'agra_taj'
+              ? 'taj_mahal'
+              : biome === 'amritsar_golden'
+                ? 'golden_temple'
+                : biome === 'jaipur_pink'
+                  ? 'hawa_mahal'
+                  : biome === 'gujarat_kutch'
+                    ? 'statue_of_unity'
+                    : curStateSpec &&
+                        (curStateSpec.majorProp === 'konark_wheel' ||
+                          curStateSpec.majorProp === 'temple' ||
+                          curStateSpec.majorProp === 'taj_mahal' ||
+                          curStateSpec.majorProp === 'hawa_mahal' ||
+                          curStateSpec.majorProp === 'golden_temple' ||
+                          curStateSpec.majorProp === 'statue_of_unity')
+                      ? curStateSpec.majorProp
+                      : 'konark_wheel';
+
+        for (let mIdx = 0; mIdx < monAnchors.length; mIdx++) {
+          const monDist = monAnchors[mIdx];
+          if (monDist + 240 >= span.coreEnd) continue;
+          if (hd >= monDist - 580 && hd <= monDist + 220) {
+            // Approach gantries & heritage signboards 500m & 240m ahead in Band 1
+            spawnSpanOnce(span, `her_gantry_${mIdx}`, monDist - 500, 'gantry', 0, 0);
+            spawnSpanOnce(
+              span,
+              `her_sign_far_${mIdx}`,
+              monDist - 500,
+              'heritage_sign',
+              band1Side(1, hw, 10.5),
+              0
+            );
+            spawnSpanOnce(
+              span,
+              `her_sign_near_${mIdx}`,
+              monDist - 240,
+              'heritage_sign',
+              band1Side(1, hw, 10.5),
+              0
+            );
+            // Tourist parking bay pulled off-shoulder before monument plaza
+            spawnSpanOnce(
+              span,
+              `her_park_${mIdx}`,
+              monDist - 110,
+              'parking_bay',
+              hw + 8.6,
+              0
+            );
+            // Major monument far from road (X: 145-225 inside Band 3 120-250) & scaled 4.0-4.6x
+            spawnSpanOnce(
+              span,
+              `her_monument_${mIdx}`,
+              monDist,
+              heritageProp,
+              band3Side(1, 172),
+              -Math.PI / 2,
+              heritageProp === 'konark_wheel' ? 4.4 : 4.0
+            );
+            // Companion heritage temple complex on the same scenic compound
+            spawnSpanOnce(
+              span,
+              `her_shrine_${mIdx}`,
+              monDist + 85,
+              'temple',
+              band3Side(1, 142),
+              -Math.PI / 2,
+              3.5
+            );
+          }
+        }
+      } else if (arch === 'hills_ghat') {
+        // Hills / Ghat rules: mountain peaks in Band 3 (X: 165-360), NO airports or city buildings
+        if (
+          !inTransition &&
+          (biome === 'snow_peaks' || biome === 'himalayas' || biome === 'mountain_ghats' || biome === 'ladakh_pangong') &&
+          Math.floor(hd / 60) % 3 === 0
+        ) {
+          const peakSide: -1 | 1 =
+            biome === 'mountain_ghats' ? -1 : Math.floor(hd / 180) % 2 === 0 ? -1 : 1;
+          const peakX = 168 + hash2D(hd, 31) * 185;
+          this.spawnProp(
+            'himalaya_peak',
+            hd,
+            band3Side(peakSide, peakX),
+            hash2D(hd, 37) * 3,
+            3.4 + hash2D(hd, 41) * 1.3
+          );
+        }
+        if (
+          !inTransition &&
+          (biome === 'snow_peaks' || biome === 'himalayas' || biome === 'ladakh_pangong') &&
+          Math.floor(hd / 60) % 6 === 0
+        ) {
+          this.spawnProp('prayer_flags', hd, 0, 0);
+        }
+      } else {
+        // Coastal plains: distant Band 3 lighthouses & horizon coastal cliffs (zero city skylines or airports)
+        if (!inTransition && (biome === 'coastal_port' || biome === 'sea_beach')) {
+          spawnSpanOnce(
+            span,
+            'coast_lighthouse',
+            span.start + 1200,
+            'lighthouse',
+            band3Side(1, 138),
+            0,
+            2.7
+          );
+        }
+      }
+
+      this.nextHorizonPropDist += 60;
+    }
+
+    // 1. Band 1 Roadside Poles (X: 8-18) along SH & District roads
+    while (this.nextPoleDist < band1Target) {
       const info = this.getZoneInfoAt(this.nextPoleDist);
       const poleBiome = this.getBiomeAt(this.nextPoleDist);
       const hasLeftCliff = poleBiome === 'mountain_ghats' || poleBiome === 'tea_hills';
       if ((info.zoneId === 'state_highway' || info.zoneId === 'district_road') && !hasLeftCliff) {
-        this.spawnProp('electric_pole', this.nextPoleDist, -(info.halfWidth + 2.4), 0);
+        this.spawnProp(
+          'electric_pole',
+          this.nextPoleDist,
+          band1Side(-1, info.halfWidth, Math.max(8.5, info.halfWidth + 2.4)),
+          0
+        );
       }
-      this.nextPoleDist += 26;
+      this.nextPoleDist += 28;
     }
 
-    // 2. Dense Multi-Layered Roadside Props & Biome Scenery
-    while (this.nextPropDist < targetDist) {
-      const info = this.getZoneInfoAt(this.nextPropDist);
-      const biome = this.getBiomeAt(this.nextPropDist);
+    // 2. Band 1 (X: 8-18) & Band 2 (X: 25-90) Zone-Compatible Roadside & Midground Props
+    while (this.nextPropDist < band1Target) {
+      const d = this.nextPropDist;
+      const info = this.getZoneInfoAt(d);
+      const { span, activeBiome: biome, transitionT } = this.getTransitionInfoAt(d);
+      const arch = span.archetype;
       const halfW = info.halfWidth;
-      const hasLeftGhatWall = biome === 'mountain_ghats' || biome === 'tea_hills';
+      const inTransition = transitionT > 0.02;
+      // Thin dense midground props smoothly across the 500m transition strip
+      const keepPropDensity = !inTransition || Math.random() > transitionT * 0.65;
+
+      const hasLeftGhatWall =
+        arch === 'hills_ghat' && (biome === 'mountain_ghats' || biome === 'tea_hills');
       const rightIsWater =
         biome === 'river_fountains' ||
         biome === 'sea_beach' ||
@@ -4469,68 +5119,106 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
         biome === 'kerala_backwaters';
       const leftHasRailway = biome === 'railway_corridor';
 
-      // Continuous left mountain retaining wall / rock cliff + right valley guardrail
+      // Band 1: Road edge barriers, railway embankments, river rails & milestones
       if (hasLeftGhatWall) {
-        this.spawnProp('ghat_retaining_wall', this.nextPropDist, -(halfW + 1.85), 0);
+        this.spawnProp('ghat_retaining_wall', d, -(halfW + 1.85), 0);
         if (biome === 'mountain_ghats') {
-          this.spawnProp('guardrail', this.nextPropDist, halfW + 0.65, 0);
+          this.spawnProp('guardrail', d, band1Side(1, halfW, Math.max(8.0, halfW + 0.75)), 0);
         }
       }
 
-      // Unbroken railway embankment & river railing across entire biome spans
       if (leftHasRailway) {
-        this.spawnProp('railway_track', this.nextPropDist, -(halfW + 9.5), 0);
+        this.spawnProp('railway_track', d, band2Side(-1, Math.max(25.0, halfW + 14.5)), 0);
       }
       if (biome === 'river_fountains') {
-        this.spawnProp('river_rail', this.nextPropDist, halfW + 0.75, 0);
+        this.spawnProp('river_rail', d, band1Side(1, halfW, Math.max(8.0, halfW + 0.85)), 0);
       }
 
       if (info.isAccidentSignSpot) {
         this.spawnProp(
           'accident_sign',
-          this.nextPropDist,
-          hasLeftGhatWall ? halfW + 1.35 : -(halfW + 1.4),
+          d,
+          hasLeftGhatWall ? band1Side(1, halfW, 9.5) : band1Side(-1, halfW, 9.5),
           0
         );
       }
 
-      // Connected Indian Feeder / Village Roads (never cut through cliff walls or train embankments)
-      if (info.zoneId === 'district_road' && info.isChowkSpot && this.nextPropDist - this.lastConnectedRoadDist > 40) {
-        this.lastConnectedRoadDist = this.nextPropDist;
+      // Connected Indian feeder/village roads (Band 1 shoulder aprons; never on cliffs or railways)
+      if (
+        info.zoneId === 'district_road' &&
+        info.isChowkSpot &&
+        d - this.lastConnectedRoadDist > 42 &&
+        arch !== 'airport_city'
+      ) {
+        this.lastConnectedRoadDist = d;
         if (!hasLeftGhatWall && !leftHasRailway) {
-          this.spawnProp('connected_road_left', this.nextPropDist, -halfW, 0);
+          this.spawnProp('connected_road_left', d, -halfW, 0);
         }
         if (!rightIsWater && biome !== 'mountain_ghats') {
-          this.spawnProp('connected_road_right', this.nextPropDist, halfW, 0);
+          this.spawnProp('connected_road_right', d, halfW, 0);
         }
-        if (!hasLeftGhatWall || !rightIsWater) {
-          this.spawnProp(
-            'direction_sign',
-            this.nextPropDist - 18,
-            hasLeftGhatWall ? halfW + 1.4 : -(halfW + 1.8),
-            0
-          );
-        }
+        this.spawnProp(
+          'direction_sign',
+          d - 18,
+          hasLeftGhatWall ? band1Side(1, halfW, 9.5) : band1Side(-1, halfW, 9.5),
+          0
+        );
       } else if (
         (info.zoneId === 'national_highway' || info.zoneId === 'state_highway') &&
-        Math.floor(this.nextPropDist) % 168 < 12 &&
+        Math.floor(d) % 180 < 12 &&
         !hasLeftGhatWall &&
-        !leftHasRailway
+        !leftHasRailway &&
+        biome !== 'airport_corridor'
       ) {
-        this.spawnProp('connected_road_left', this.nextPropDist, -halfW, 0);
-        this.spawnProp('direction_sign', this.nextPropDist - 16, -(halfW + 1.9), 0);
+        this.spawnProp('connected_road_left', d, -halfW, 0);
+        this.spawnProp('direction_sign', d - 16, band1Side(-1, halfW, 9.8), 0);
       }
 
-      // Real-World Indian Warning & Speed Signs (relocated to right shoulder on left-cliff ghats)
-      const signX = hasLeftGhatWall ? halfW + 1.35 : -(halfW + 1.35);
-      if (Math.floor(this.nextPropDist + 48) % 120 < 12) {
-        this.spawnProp('speed_limit_sign', this.nextPropDist, signX, 0);
-      } else if (Math.abs(this.getRoadSlopeTangent(this.nextPropDist)) > 0.13 && Math.floor(this.nextPropDist) % 72 < 12) {
-        this.spawnProp('curve_sign', this.nextPropDist, signX, 0);
-      } else if ((biome === 'desert' || biome === 'snow_peaks' || biome === 'river_fountains') && Math.floor(this.nextPropDist + 24) % 96 < 12) {
-        this.spawnProp('slippery_sign', this.nextPropDist, signX, 0);
+      // Band 1 Indian warning & speed signs (strictly X: 8-18)
+      const signX = hasLeftGhatWall ? band1Side(1, halfW, 9.4) : band1Side(-1, halfW, 9.4);
+      if (Math.floor(d + 48) % 120 < 12) {
+        this.spawnProp('speed_limit_sign', d, signX, 0);
+      } else if (Math.abs(this.getRoadSlopeTangent(d)) > 0.13 && Math.floor(d) % 72 < 12) {
+        this.spawnProp('curve_sign', d, signX, 0);
+      } else if (
+        (biome === 'desert' || biome === 'snow_peaks' || biome === 'river_fountains') &&
+        Math.floor(d + 24) % 96 < 12
+      ) {
+        this.spawnProp('slippery_sign', d, signX, 0);
       }
 
+      // Band 1 National / State / District streetlamps, guardrails, km_stones & gantries
+      if (info.zoneId === 'national_highway') {
+        if (!hasLeftGhatWall) {
+          this.spawnProp('guardrail', d, band1Side(-1, halfW, Math.max(8.2, halfW + 0.8)), 0);
+          this.spawnProp('guardrail', d, band1Side(1, halfW, Math.max(8.2, halfW + 0.8)), 0);
+        } else if (biome === 'tea_hills') {
+          this.spawnProp('guardrail', d, band1Side(1, halfW, Math.max(8.2, halfW + 0.8)), 0);
+        }
+        if (Math.floor(d) % 168 < 12) {
+          this.spawnProp('gantry', d, 0, 0);
+        } else if (Math.floor(d) % 84 < 12 && !hasLeftGhatWall) {
+          this.spawnProp('km_stone', d, band1Side(-1, halfW, 9.6), 0);
+        }
+        if (Math.floor(d) % 36 < 12 && !hasLeftGhatWall) {
+          this.spawnProp('streetlamp', d, band1Side(-1, halfW, 9.1), 0);
+        }
+      } else if (info.zoneId === 'state_highway') {
+        const shSlope = Math.abs(this.getRoadSlopeTangent(d));
+        const shPitch = Math.abs(this.getRoadPitchTangent(d));
+        if (!hasLeftGhatWall && (shSlope > 0.14 || shPitch > 0.045 || Math.floor(d) % 36 < 12)) {
+          this.spawnProp('guardrail', d, band1Side(-1, halfW, 8.2), 0);
+          if (shSlope > 0.18 || shPitch > 0.05) {
+            this.spawnProp('guardrail', d, band1Side(1, halfW, 8.2), 0);
+          }
+        }
+      } else if (info.zoneId === 'district_road' && info.isChowkSpot && !hasLeftGhatWall) {
+        this.spawnProp('streetlamp', d - 6, band1Side(-1, halfW, 8.5), 0);
+      } else if (info.zoneId === 'marketplace' && Math.floor(d) % 24 < 12 && !hasLeftGhatWall) {
+        this.spawnProp('streetlamp', d + 2, band1Side(-1, halfW, 8.2), 0);
+      }
+
+      // Band 2 (X: 25-90): Strict Zone-Compatible Midground (trees, fields, boundary walls, petrol pumps, small shops, runway/port zones)
       const pickBiomeTree = (): PropKind => {
         if (biome === 'jungle') return Math.random() > 0.4 ? 'bamboo' : 'tree';
         if (biome === 'forest') {
@@ -4539,13 +5227,17 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
         }
         if (biome === 'himalayas') return Math.random() > 0.35 ? 'pine_tree' : 'autumn_tree';
         if (biome === 'mountain_ghats') return Math.random() > 0.3 ? 'tree' : 'pine_tree';
-        if (biome === 'snow_peaks' || biome === 'ladakh_pangong') return Math.random() > 0.2 ? 'snow_pine' : 'pine_tree';
+        if (biome === 'snow_peaks' || biome === 'ladakh_pangong') {
+          return Math.random() > 0.2 ? 'snow_pine' : 'pine_tree';
+        }
         if (biome === 'desert' || biome === 'gujarat_kutch' || biome === 'jaipur_pink') return 'cactus';
-        if (biome === 'sea_beach' || biome === 'coastal_port' || biome === 'mumbai_gateway' || biome === 'kerala_backwaters') return 'palm';
+        if (biome === 'sea_beach' || biome === 'coastal_port' || biome === 'kerala_backwaters') {
+          return 'palm';
+        }
         if (biome === 'tea_hills') return Math.random() > 0.6 ? 'pine_tree' : 'sakura_tree';
-        if (biome === 'temple_town') return Math.random() > 0.45 ? 'sakura_tree' : 'palm';
+        if (biome === 'temple_town') return 'palm';
         if (biome === 'river_fountains') return Math.random() > 0.45 ? 'palm' : 'tree';
-        return Math.random() > 0.35 ? 'tree' : 'palm';
+        return Math.random() > 0.45 ? 'tree' : 'palm';
       };
 
       const pickBiomeLow = (): PropKind => {
@@ -4557,392 +5249,157 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
         return 'bush';
       };
 
-      const span = this.getBiomeSpanAt(this.nextPropDist);
-      const apStart = Math.max(70, span.start + 180);
-      const apEnd = Math.min(span.end - 180, apStart + 620);
-      const inAirportComplex =
-        biome === 'airport_corridor' && this.nextPropDist >= apStart && this.nextPropDist <= apEnd;
-      const portStart = Math.max(70, span.start + 180);
-      const portEnd = Math.min(span.end - 180, portStart + 520);
-      const inPortComplex =
-        biome === 'coastal_port' && this.nextPropDist >= portStart && this.nextPropDist <= portEnd;
-
-      const spawnOnceInSpan = (
-        milestoneId: string,
-        targetDist: number,
-        kind: PropKind,
-        sideOffset: number,
-        rotY: number
-      ) => {
-        const key = `${span.start}:${milestoneId}`;
-        if (!this.spawnedSpanMilestones.has(key) && this.nextPropDist >= targetDist) {
-          this.spawnedSpanMilestones.add(key);
-          this.spawnProp(kind, targetDist, sideOffset, rotY);
-        }
-      };
-
-      const spawnBiomeSides = (minSpread: number, jitter: number) => {
-        const treeL = pickBiomeTree();
-        const treeR = pickBiomeTree();
-        const skipLeftTrees =
-          hasLeftGhatWall ||
-          inAirportComplex ||
-          (inPortComplex && this.nextPropDist <= portStart + 215);
-
-        if (!skipLeftTrees) {
-          const leftSpread = leftHasRailway ? 14.8 + Math.random() * 5 : minSpread + Math.random() * jitter;
-          this.spawnProp(treeL, this.nextPropDist, -(halfW + leftSpread), Math.random() * 6);
-          if (!leftHasRailway) {
-            this.spawnProp(pickBiomeLow(), this.nextPropDist + 2, -(halfW + 2.4), Math.random() * 6);
+      if (keepPropDensity) {
+        if (arch === 'airport_city') {
+          // Strict Airport / City Outskirts Band 2 rules: ZERO dense forest trees, use boundary walls, runway strips/lights, urban buildings & petrol pumps
+          if (biome === 'airport_corridor') {
+            this.spawnProp('boundary_wall', d, band2Side(-1, 26), 0);
+            this.spawnProp('airport_runway_strip', d, band2Side(1, 34), 0);
+            if (Math.floor(d) % 24 < 12) {
+              this.spawnProp('runway_lights', d, band2Side(1, 56), 0);
+            }
+            if (Math.floor(d + 132) % 360 < 12) {
+              this.spawnProp('fuel_station', d, band2Side(-1, 33), Math.PI / 2);
+            }
+          } else {
+            // Urban metropolis/capital outskirts: boundary walls, metro towers, billboards & petrol pumps in Band 2 (X: 25-90)
+            if (Math.floor(d) % 24 < 12) {
+              this.spawnProp('boundary_wall', d, band2Side(-1, 25.5), 0);
+            }
+            if (Math.floor(d) % 48 < 12 && !rightIsWater) {
+              this.spawnProp('metro_tower', d, band2Side(1, 34 + Math.random() * 16), 0);
+              this.spawnProp('billboard', d, band2Side(1, 26), 0);
+            } else if (!rightIsWater && Math.floor(d) % 24 < 12) {
+              this.spawnProp('metro_tower', d, band2Side(1, 38 + Math.random() * 20), 0);
+            }
+            if (Math.floor(d + 12) % 36 < 12) {
+              this.spawnProp('metro_tower', d, band2Side(-1, 42 + Math.random() * 18), 0);
+            }
+            if (Math.floor(d + 132) % 280 < 12 && !rightIsWater) {
+              this.spawnProp('fuel_station', d, band2Side(-1, 30), Math.PI / 2);
+            }
           }
-        }
-
-        // Desert dunes placed well off-shoulder so asphalt stays crisp
-        if (biome === 'desert' && Math.floor(this.nextPropDist) % 48 < 12) {
-          this.spawnProp('sand_dune', this.nextPropDist + 4, -(halfW + 17.5 + Math.random() * 8), Math.random() * 1.4);
-          this.spawnProp('sand_dune', this.nextPropDist + 8, halfW + 17.5 + Math.random() * 8, Math.random() * 1.4);
-        }
-
-        // Guaranteed state-specific major & minor iconic landmarks + grand city skylines for EVERY State/UT
-        const curStateSpec = INDIA_STATE_MAP[span.stateId];
-        if (curStateSpec) {
-          const isRoadArchMajor =
-            curStateSpec.majorProp === 'howrah_bridge' ||
-            curStateSpec.majorProp === 'prayer_flags';
-          const isWaterMajor =
-            curStateSpec.majorProp === 'kerala_houseboat' ||
-            curStateSpec.majorProp === 'shikara_boat';
-          const majorSideX = isRoadArchMajor
-            ? 0
-            : isWaterMajor
-            ? halfW + 17.5
-            : curStateSpec.majorProp === 'taj_mahal' || curStateSpec.majorProp === 'statue_of_unity'
-            ? halfW + 27
-            : curStateSpec.majorProp === 'city_skyline'
-            ? halfW + 31
-            : halfW + 20.5;
-          const majorRotY = isRoadArchMajor || isWaterMajor ? 0 : -Math.PI / 2;
-          spawnOnceInSpan(
-            `st_major_${curStateSpec.id}`,
-            span.start + 150,
-            curStateSpec.majorProp,
-            majorSideX,
-            majorRotY
-          );
-
-          const isRoadArchSec = curStateSpec.secondaryProp === 'prayer_flags';
-          const isWaterSec =
-            curStateSpec.secondaryProp === 'kerala_houseboat' ||
-            curStateSpec.secondaryProp === 'shikara_boat';
-          const secSideX = isRoadArchSec
-            ? 0
-            : isWaterSec
-            ? halfW + 19.5
-            : curStateSpec.secondaryProp === 'city_skyline'
-            ? -(halfW + 32)
-            : -(halfW + 18.5);
-          const secRotY = isRoadArchSec || isWaterSec ? 0 : Math.PI / 2;
-          spawnOnceInSpan(
-            `st_sec_${curStateSpec.id}`,
-            span.start + 380,
-            curStateSpec.secondaryProp,
-            secSideX,
-            secRotY
-          );
-
-          // Grand multi-tower skyline clusters in major Indian urban states/UTs
-          if (curStateSpec.skylineDensity >= 0.45 && Math.floor(this.nextPropDist) % 132 < 12) {
-            const skySide = curStateSpec.hasWaterSide ? -1 : Math.random() > 0.5 ? -1 : 1;
-            this.spawnProp('city_skyline', this.nextPropDist, skySide * (halfW + 36 + Math.random() * 14), 0);
+        } else {
+          // Non-urban/airport zones: Band 2 (X: 25-90) greenery, farmlands, boundary walls, petrol pumps, small shops
+          const treeL = pickBiomeTree();
+          const treeR = pickBiomeTree();
+          const skipLeftTrees =
+            hasLeftGhatWall || biome === 'coastal_port' || biome === 'desert';
+          if (!skipLeftTrees && Math.floor(d) % 24 < 12) {
+            this.spawnProp(
+              treeL,
+              d,
+              band2Side(-1, 27 + Math.random() * 34),
+              Math.random() * 6
+            );
+          } else if (arch === 'hills_ghat' && !hasLeftGhatWall && Math.floor(d) % 24 < 12) {
+            this.spawnProp(pickBiomeLow(), d + 2, band1Side(-1, halfW, 12.0), Math.random() * 6);
           }
-          // Extra Himalayan prayer flag spans in mountain states
+
+          // Right Band 2 vegetation / coastal / farming plots
+          if (biome === 'farmlands' || biome === 'amritsar_golden') {
+            const cropL: PropKind = Math.floor(d / 48) % 2 === 0 ? 'rice_paddy' : 'wheat_field';
+            const cropR: PropKind = cropL === 'rice_paddy' ? 'wheat_field' : 'rice_paddy';
+            this.spawnProp(cropL, d, band2Side(-1, 34), 0);
+            this.spawnProp(cropR, d, band2Side(1, 34), 0);
+          } else if (biome === 'tea_hills') {
+            this.spawnProp('tea_terrace', d, band2Side(1, 32), 0);
+          } else if (biome === 'desert' && Math.floor(d) % 48 < 12) {
+            this.spawnProp('sand_dune', d + 4, band2Side(-1, 38 + Math.random() * 24), Math.random() * 1.4);
+            this.spawnProp('sand_dune', d + 8, band2Side(1, 38 + Math.random() * 24), Math.random() * 1.4);
+          } else if (biome === 'coastal_port') {
+            this.spawnProp('port_quay_strip', d, band2Side(1, 30), 0);
+            if (Math.floor(d) % 72 < 12) {
+              this.spawnProp('port_containers', d, band2Side(-1, 34), 0);
+            }
+          } else if (biome === 'sea_beach') {
+            if (Math.random() < 0.25) {
+              this.spawnProp('beach_shack', d, band2Side(-1, 27), Math.PI / 2);
+            }
+            if (Math.floor(d) % 24 < 12) {
+              this.spawnProp('palm', d + 4, band2Side(-1, 26 + Math.random() * 12), Math.random() * 6);
+            }
+          } else if (biome === 'river_fountains') {
+            if (Math.floor(d) % 72 < 12) {
+              this.spawnProp('fountain', d, band2Side(-1, 26), 0);
+            }
+            if (Math.floor(d) % 24 < 12) {
+              this.spawnProp('palm', d + 4, band2Side(-1, 32 + Math.random() * 16), Math.random() * 6);
+            }
+          } else if (biome === 'kerala_backwaters') {
+            if (Math.floor(d) % 240 < 12) {
+              this.spawnProp('kerala_houseboat', d, band2Side(1, 32), 0);
+            }
+            this.spawnProp('palm', d + 2, band2Side(-1, 28 + Math.random() * 18), Math.random() * 6);
+          } else if (biome === 'temple_town') {
+            // Flat coastal plains with scattered coconut palms & compound boundary walls in Band 2
+            if (Math.floor(d) % 24 < 12) {
+              this.spawnProp('palm', d + 4, band2Side(-1, 30 + Math.random() * 26), Math.random() * 6);
+              this.spawnProp('palm', d + 6, band2Side(1, 46 + Math.random() * 28), Math.random() * 6);
+            }
+            if (Math.floor(d) % 48 < 12) {
+              this.spawnProp('boundary_wall', d, band2Side(1, 28), 0);
+            }
+          } else if (!rightIsWater && Math.floor(d) % 24 < 12) {
+            this.spawnProp(
+              treeR,
+              d + 4,
+              band2Side(1, 28 + Math.random() * 34),
+              Math.random() * 6
+            );
+          }
+
+          // Petrol pumps, dhabas & small village/market shops strictly in Band 2 (X: 25-90)
           if (
-            curStateSpec.mountainStyle === 'snow' &&
-            curStateSpec.mountainScale >= 2.2 &&
-            Math.floor(this.nextPropDist) % 168 < 12
+            Math.floor(d + 132) % 264 < 12 &&
+            !rightIsWater &&
+            !hasLeftGhatWall &&
+            !leftHasRailway
           ) {
-            this.spawnProp('prayer_flags', this.nextPropDist, 0, 0);
-          }
-        }
-
-        // Biome-specific Indian Landmarks & Farming Plots
-        if (biome === 'river_fountains') {
-          if (Math.floor(this.nextPropDist) % 72 < 12) {
-            this.spawnProp('fountain', this.nextPropDist, -(halfW + 5.0), 0);
-          } else {
-            this.spawnProp('river_rock', this.nextPropDist + 3, halfW + 4.4, Math.random() * 6);
-          }
-          if (Math.floor(this.nextPropDist + 36) % 72 < 12) {
-            this.spawnProp('fountain', this.nextPropDist + 4, halfW + 4.6, 0);
-          }
-        } else if (biome === 'sea_beach') {
-          if (Math.random() < 0.26) {
-            this.spawnProp('beach_shack', this.nextPropDist, -(halfW + 6.8), Math.PI / 2);
-          }
-          this.spawnProp('palm', this.nextPropDist + 4, halfW + 3.8 + Math.random() * 2.5, Math.random() * 6);
-        } else if (biome === 'coastal_port') {
-          // ONE single unified Coastal Port complex per coastal_port span
-          if (inPortComplex) {
-            this.spawnProp('port_quay_strip', this.nextPropDist, halfW + 7.4, 0);
-            spawnOnceInSpan('port_wh', portStart + 45, 'port_warehouse', -(halfW + 12.2), 0);
-            spawnOnceInSpan('port_yard_a', portStart + 140, 'port_containers', -(halfW + 10.6), 0);
-            spawnOnceInSpan('port_yard_b', portStart + 158, 'port_containers', -(halfW + 10.6), 0);
-            spawnOnceInSpan('port_yard_c', portStart + 176, 'port_containers', -(halfW + 10.6), 0);
-            spawnOnceInSpan('port_crane_a', portStart + 150, 'port_crane', halfW + 7.2, Math.PI);
-            spawnOnceInSpan('port_crane_b', portStart + 210, 'port_crane', halfW + 7.2, Math.PI);
-            spawnOnceInSpan('port_lighthouse', portStart + 480, 'lighthouse', halfW + 13.5, 0);
-          } else {
-            this.spawnProp('palm', this.nextPropDist + 4, halfW + 4.2 + Math.random() * 2.5, Math.random() * 6);
-          }
-        } else if (biome === 'metropolis') {
-          if (Math.floor(this.nextPropDist) % 24 < 12) {
-            this.spawnProp('metro_pillar', this.nextPropDist, -(halfW + 7.2), 0);
-          }
-          const spawnLedCornerFront = Math.floor(this.nextPropDist) % 48 < 12;
-          if (spawnLedCornerFront) {
-            this.spawnProp('billboard', this.nextPropDist, halfW + 7.4, 0);
-            this.spawnProp('metro_tower', this.nextPropDist, halfW + 19.0 + Math.random() * 4, 0);
-          } else {
-            this.spawnProp('metro_tower', this.nextPropDist, halfW + 14.5 + Math.random() * 4.5, 0);
-          }
-          if (Math.floor(this.nextPropDist + 12) % 36 < 12) {
-            this.spawnProp('metro_tower', this.nextPropDist, -(halfW + 17.5 + Math.random() * 4), 0);
-          }
-        } else if (biome === 'airport_corridor') {
-          // ONE single unified International Airport complex per airport_corridor span
-          if (inAirportComplex) {
-            this.spawnProp('airport_runway_strip', this.nextPropDist, halfW + 9.2, 0);
-            spawnOnceInSpan('ap_hangar', apStart + 55, 'airport_hangar', halfW + 22.5, 0);
-            spawnOnceInSpan('ap_terminal', apStart + 220, 'airport_terminal', -(halfW + 16.5), 0);
-            spawnOnceInSpan('ap_tower', apStart + 290, 'airport_tower', -(halfW + 13.5), 0);
-          } else {
-            this.spawnProp(treeR, this.nextPropDist + 4, halfW + minSpread + Math.random() * jitter, Math.random() * 6);
-          }
-        } else if (biome === 'railway_corridor') {
-          this.spawnProp(treeR, this.nextPropDist + 4, halfW + minSpread + Math.random() * jitter, Math.random() * 6);
-        } else if (biome === 'tea_hills') {
-          this.spawnProp('tea_terrace', this.nextPropDist, halfW + 6.5, 0);
-        } else if (biome === 'farmlands') {
-          const cropL: PropKind = Math.floor(this.nextPropDist / 48) % 2 === 0 ? 'rice_paddy' : 'wheat_field';
-          const cropR: PropKind = cropL === 'rice_paddy' ? 'wheat_field' : 'rice_paddy';
-          this.spawnProp(cropL, this.nextPropDist, -(halfW + 11.2), 0);
-          this.spawnProp(cropR, this.nextPropDist, halfW + 11.2, 0);
-        } else if (biome === 'temple_town') {
-          if (Math.floor(this.nextPropDist) % 72 < 12) {
-            const tSide = Math.floor(this.nextPropDist / 72) % 2 === 0 ? -1 : 1;
-            this.spawnProp('temple', this.nextPropDist, tSide * (halfW + 12.5), tSide === -1 ? Math.PI / 2 : -Math.PI / 2);
-          }
-          this.spawnProp(treeR, this.nextPropDist + 4, halfW + minSpread + Math.random() * jitter, Math.random() * 6);
-        } else if (biome === 'agra_taj') {
-          spawnOnceInSpan('taj_main', span.start + 180, 'taj_mahal', halfW + 25, -Math.PI / 2);
-          spawnOnceInSpan('taj_far', span.start + 480, 'temple', -(halfW + 14.5), Math.PI / 2);
-          if (Math.floor(this.nextPropDist) % 36 < 12) {
-            this.spawnProp('fountain', this.nextPropDist, -(halfW + 5.8), 0);
-          }
-          this.spawnProp(treeR, this.nextPropDist + 4, halfW + 6.5, Math.random() * 6);
-        } else if (biome === 'delhi_capital') {
-          spawnOnceInSpan('delhi_gate', span.start + 160, 'india_gate', halfW + 18.5, -Math.PI / 2);
-          spawnOnceInSpan('delhi_qutub', span.start + 410, 'qutub_minar', -(halfW + 15.5), 0);
-          if (Math.floor(this.nextPropDist) % 32 < 12) {
-            this.spawnProp('streetlamp', this.nextPropDist, halfW + 1.8, 0);
-          }
-          this.spawnProp('tree', this.nextPropDist + 4, halfW + 7.5 + Math.random() * 3, Math.random() * 6);
-        } else if (biome === 'jaipur_pink') {
-          spawnOnceInSpan('jaipur_hawa', span.start + 170, 'hawa_mahal', halfW + 16.5, -Math.PI / 2);
-          spawnOnceInSpan('jaipur_temple', span.start + 460, 'temple', -(halfW + 13.5), Math.PI / 2);
-          this.spawnProp('palm', this.nextPropDist + 4, halfW + 5.5 + Math.random() * 2, Math.random() * 6);
-        } else if (biome === 'mumbai_gateway') {
-          spawnOnceInSpan('mumbai_gw', span.start + 180, 'gateway_of_india', halfW + 14.0, -Math.PI / 2);
-          spawnOnceInSpan('mumbai_lh', span.start + 460, 'lighthouse', halfW + 12.5, 0);
-          if (Math.floor(this.nextPropDist) % 28 < 12) {
-            this.spawnProp('metro_tower', this.nextPropDist, -(halfW + 16.5 + Math.random() * 4), 0);
-          }
-          this.spawnProp('palm', this.nextPropDist + 4, -(halfW + 5.0), Math.random() * 6);
-        } else if (biome === 'hyderabad_charminar') {
-          spawnOnceInSpan('hyd_charminar', span.start + 190, 'charminar', halfW + 17.5, -Math.PI / 2);
-          spawnOnceInSpan('hyd_charminar_2', span.start + 480, 'metro_tower', -(halfW + 16.5), 0);
-          this.spawnProp('palm', this.nextPropDist + 4, halfW + 6.0 + Math.random() * 3, Math.random() * 6);
-        } else if (biome === 'amritsar_golden') {
-          spawnOnceInSpan('amritsar_gt', span.start + 190, 'golden_temple', halfW + 24.5, -Math.PI / 2);
-          this.spawnProp('wheat_field', this.nextPropDist, -(halfW + 11.2), 0);
-          if (Math.floor(this.nextPropDist) % 48 < 12) {
-            this.spawnProp('fountain', this.nextPropDist, -(halfW + 5.2), 0);
-          }
-        } else if (biome === 'kolkata_howrah') {
-          spawnOnceInSpan('kolkata_hb1', span.start + 180, 'howrah_bridge', 0, 0);
-          spawnOnceInSpan('kolkata_hb2', span.start + 440, 'howrah_bridge', 0, 0);
-          if (Math.floor(this.nextPropDist) % 36 < 12) {
-            this.spawnProp('metro_tower', this.nextPropDist, -(halfW + 16.5), 0);
-          }
-          this.spawnProp('river_rail', this.nextPropDist, halfW + 0.75, 0);
-        } else if (biome === 'gujarat_kutch') {
-          spawnOnceInSpan('guj_unity', span.start + 210, 'statue_of_unity', halfW + 26.0, -Math.PI / 2);
-          if (Math.floor(this.nextPropDist) % 60 < 12) {
-            this.spawnProp('sand_dune', this.nextPropDist, -(halfW + 17.5 + Math.random() * 6), Math.random());
-          }
-        } else if (biome === 'ladakh_pangong') {
-          spawnOnceInSpan('ladakh_pf1', span.start + 140, 'prayer_flags', 0, 0);
-          spawnOnceInSpan('ladakh_pf2', span.start + 360, 'prayer_flags', 0, 0);
-          spawnOnceInSpan('ladakh_pf3', span.start + 560, 'prayer_flags', 0, 0);
-          if (Math.floor(this.nextPropDist) % 64 < 12) {
-            this.spawnProp('himalaya_peak', this.nextPropDist + 6, -(halfW + 34), Math.random() * 3);
-          }
-          this.spawnProp('river_rock', this.nextPropDist + 3, -(halfW + 4.2), Math.random() * 6);
-        } else if (biome === 'kerala_backwaters') {
-          spawnOnceInSpan('kerala_hb1', span.start + 150, 'kerala_houseboat', halfW + 16.5, 0);
-          spawnOnceInSpan('kerala_hb2', span.start + 380, 'kerala_houseboat', halfW + 22.0, 0);
-          spawnOnceInSpan('kerala_hb3', span.start + 570, 'kerala_houseboat', halfW + 14.5, 0);
-          this.spawnProp('palm', this.nextPropDist + 2, -(halfW + 4.0 + Math.random() * 2.5), Math.random() * 6);
-          this.spawnProp('palm', this.nextPropDist + 4, halfW + 3.8 + Math.random() * 1.5, Math.random() * 6);
-        } else if (biome === 'mountain_ghats') {
-          this.spawnProp(treeR, this.nextPropDist + 4, halfW + minSpread + Math.random() * jitter, Math.random() * 6);
-        } else {
-          this.spawnProp(treeR, this.nextPropDist + 4, halfW + minSpread + Math.random() * jitter, Math.random() * 6);
-          this.spawnProp(pickBiomeLow(), this.nextPropDist + 6, halfW + 2.4, Math.random() * 6);
-        }
-
-        if (
-          (biome === 'snow_peaks' || biome === 'himalayas' || biome === 'mountain_ghats' || biome === 'ladakh_pangong') &&
-          Math.floor(this.nextPropDist) % 96 < 12
-        ) {
-          const peakSide = Math.random() > 0.5 ? -1 : 1;
-          this.spawnProp('himalaya_peak', this.nextPropDist + 10, peakSide * (halfW + 38), Math.random() * 3);
-        }
-        if ((biome === 'snow_peaks' || biome === 'himalayas') && Math.floor(this.nextPropDist) % 180 < 12) {
-          this.spawnProp('prayer_flags', this.nextPropDist, 0, 0);
-        }
-      };
-
-      if (info.zoneId === 'national_highway') {
-        if (!hasLeftGhatWall) {
-          this.spawnProp('guardrail', this.nextPropDist, -(halfW + 0.7), 0);
-          this.spawnProp('guardrail', this.nextPropDist, halfW + 0.7, 0);
-        } else if (biome === 'tea_hills') {
-          this.spawnProp('guardrail', this.nextPropDist, halfW + 0.7, 0);
-        }
-        if (Math.floor(this.nextPropDist) % 120 < 12) {
-          this.spawnProp('gantry', this.nextPropDist, 0, 0);
-        } else if (Math.floor(this.nextPropDist) % 84 < 12 && !hasLeftGhatWall) {
-          this.spawnProp('km_stone', this.nextPropDist, -(halfW + 1.5), 0);
-        } else if (
-          Math.floor(this.nextPropDist + 36) % 96 < 12 &&
-          (biome === 'metropolis' || biome === 'countryside' || biome === 'farmlands')
-        ) {
-          this.spawnProp('billboard', this.nextPropDist, halfW + 8.6, 0);
-        } else if (
-          Math.floor(this.nextPropDist + 132) % 240 < 12 &&
-          !rightIsWater &&
-          !hasLeftGhatWall &&
-          !leftHasRailway &&
-          !inAirportComplex &&
-          !inPortComplex
-        ) {
-          this.spawnProp('fuel_station', this.nextPropDist, -(halfW + 7.2), Math.PI / 2);
-        } else if (
-          Math.random() < 0.16 &&
-          biome !== 'sea_beach' &&
-          biome !== 'metropolis' &&
-          biome !== 'airport_corridor' &&
-          biome !== 'coastal_port' &&
-          !hasLeftGhatWall &&
-          !leftHasRailway
-        ) {
-          this.spawnProp('dhaba', this.nextPropDist, -(halfW + 6.5), Math.PI / 2);
-        }
-        spawnBiomeSides(5.2, 6);
-
-        if (Math.floor(this.nextPropDist) % 36 < 12 && !hasLeftGhatWall) {
-          this.spawnProp('streetlamp', this.nextPropDist, -(halfW + 0.9), 0);
-        }
-        this.nextPropDist += 12;
-      } else if (info.zoneId === 'state_highway') {
-        const shSlope = Math.abs(this.getRoadSlopeTangent(this.nextPropDist));
-        const shPitch = Math.abs(this.getRoadPitchTangent(this.nextPropDist));
-        if (!hasLeftGhatWall && (shSlope > 0.22 || shPitch > 0.09 || Math.floor(this.nextPropDist) % 36 < 12)) {
-          this.spawnProp('guardrail', this.nextPropDist, -(halfW + 0.6), 0);
-          if (shSlope > 0.26 || shPitch > 0.1) {
-            this.spawnProp('guardrail', this.nextPropDist, halfW + 0.6, 0);
-          }
-        }
-        if (
-          Math.floor(this.nextPropDist + 60) % 240 < 12 &&
-          !rightIsWater &&
-          !hasLeftGhatWall &&
-          !leftHasRailway &&
-          !inAirportComplex &&
-          !inPortComplex
-        ) {
-          this.spawnProp('fuel_station', this.nextPropDist, -(halfW + 7.2), Math.PI / 2);
-        } else if (
-          Math.random() < 0.16 &&
-          !rightIsWater &&
-          biome !== 'metropolis' &&
-          biome !== 'mountain_ghats' &&
-          biome !== 'tea_hills' &&
-          !inAirportComplex &&
-          !inPortComplex
-        ) {
-          this.spawnProp('dhaba', this.nextPropDist, halfW + 6.0, -Math.PI / 2);
-        } else if (
-          Math.random() < 0.18 &&
-          biome !== 'desert' &&
-          biome !== 'snow_peaks' &&
-          biome !== 'metropolis' &&
-          !hasLeftGhatWall &&
-          !leftHasRailway &&
-          !inAirportComplex &&
-          !inPortComplex
-        ) {
-          this.spawnProp('village_house', this.nextPropDist, -(halfW + 9.0), Math.PI / 2);
-        }
-        spawnBiomeSides(4.2, 5);
-        this.nextPropDist += 12;
-      } else if (info.zoneId === 'district_road') {
-        if (info.isChowkSpot && !inAirportComplex && !inPortComplex) {
-          if (!hasLeftGhatWall && !leftHasRailway) {
-            this.spawnProp('tea_stall', this.nextPropDist + 7, -(halfW + 4.5), Math.PI / 2);
-            this.spawnProp('streetlamp', this.nextPropDist - 6, -(halfW + 1.1), 0);
-          }
-          if (!rightIsWater && biome !== 'mountain_ghats' && biome !== 'tea_hills') {
-            this.spawnProp('village_house', this.nextPropDist - 8, halfW + 7.5, -Math.PI / 2);
-          }
-        } else {
-          if (
-            Math.random() < 0.22 &&
-            biome !== 'desert' &&
-            biome !== 'snow_peaks' &&
-            biome !== 'metropolis' &&
+            this.spawnProp('fuel_station', d, band2Side(-1, 28), Math.PI / 2);
+          } else if (
+            info.zoneId === 'marketplace' &&
             !hasLeftGhatWall &&
             !leftHasRailway &&
-            !inAirportComplex &&
-            !inPortComplex
+            arch !== 'hills_ghat'
           ) {
-            this.spawnProp('village_house', this.nextPropDist, -(halfW + 8.5), Math.PI / 2);
+            const shopL: PropKind = Math.random() > 0.5 ? 'market_shop_a' : 'market_shop_b';
+            this.spawnProp(shopL, d, band2Side(-1, 26), Math.PI / 2);
+            if (!rightIsWater) {
+              const shopR: PropKind = Math.random() > 0.5 ? 'market_shop_b' : 'market_shop_a';
+              this.spawnProp(shopR, d, band2Side(1, 26), -Math.PI / 2);
+            }
+          } else if (
+            info.zoneId === 'district_road' &&
+            info.isChowkSpot &&
+            !hasLeftGhatWall &&
+            !leftHasRailway
+          ) {
+            this.spawnProp('tea_stall', d + 7, band2Side(-1, 26), Math.PI / 2);
+            if (!rightIsWater && biome !== 'mountain_ghats' && biome !== 'tea_hills') {
+              this.spawnProp('village_house', d - 8, band2Side(1, 30), -Math.PI / 2);
+            }
+          } else if (
+            Math.random() < 0.14 &&
+            !rightIsWater &&
+            !hasLeftGhatWall &&
+            !leftHasRailway
+          ) {
+            this.spawnProp(
+              Math.random() > 0.5 ? 'dhaba' : 'village_house',
+              d,
+              band2Side(-1, 27.5),
+              Math.PI / 2
+            );
           }
-          spawnBiomeSides(4.0, 5);
         }
-        this.nextPropDist += 12;
-      } else {
-        if (!hasLeftGhatWall && !leftHasRailway && !inAirportComplex && !inPortComplex) {
-          const shopL: PropKind = Math.random() > 0.5 ? 'market_shop_a' : 'market_shop_b';
-          this.spawnProp(shopL, this.nextPropDist, -(halfW + 3.9), Math.PI / 2);
-          if (Math.floor(this.nextPropDist) % 22 < 11) {
-            this.spawnProp('streetlamp', this.nextPropDist + 2, -(halfW + 0.55), 0);
-          }
-        }
-        if (!rightIsWater && biome !== 'mountain_ghats' && biome !== 'tea_hills' && !inAirportComplex && !inPortComplex) {
-          const shopR: PropKind = Math.random() > 0.5 ? 'market_shop_b' : 'market_shop_a';
-          this.spawnProp(shopR, this.nextPropDist, halfW + 3.9, -Math.PI / 2);
-        }
-        if (hasLeftGhatWall || leftHasRailway || rightIsWater || inAirportComplex || inPortComplex) {
-          spawnBiomeSides(4.0, 4.5);
-        }
-        this.nextPropDist += 11;
       }
+
+      this.nextPropDist += info.zoneId === 'marketplace' ? 11 : 12;
     }
 
     // 3. Spaced-out Indian Traffic (skip during Launch Hub preview so 360 camera stays 100% unobstructed)
-    while (!isGarageHub && this.nextTrafficDist < targetDist) {
+    while (!isGarageHub && this.nextTrafficDist < trafficTarget) {
       const info = this.getZoneInfoAt(this.nextTrafficDist);
       const zoneDef = ZONE_DEFINITIONS[info.zoneId];
 
@@ -5047,7 +5504,7 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     }
 
     // 3b. Dedicated bustling oncoming stream on the opposite carriageway of National Highway
-    while (!isGarageHub && this.nextOncomingDist < targetDist) {
+    while (!isGarageHub && this.nextOncomingDist < trafficTarget) {
       const info = this.getZoneInfoAt(this.nextOncomingDist);
       if (info.zoneId === 'national_highway') {
         const r = Math.random();
@@ -5076,7 +5533,7 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     }
 
     // 4. Roadside cattle in District Road (skip in Launch Hub)
-    while (!isGarageHub && this.nextCattleDist < targetDist) {
+    while (!isGarageHub && this.nextCattleDist < trafficTarget) {
       const info = this.getZoneInfoAt(this.nextCattleDist);
       const cBiome = this.getBiomeAt(this.nextCattleDist);
       if (info.zoneId === 'district_road' && !info.isChowkSpot && cBiome !== 'mountain_ghats') {
@@ -5099,10 +5556,19 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     }
   }
 
-  private spawnProp(kind: PropKind, distance: number, sideOffset: number, rotY: number): void {
+  private spawnProp(
+    kind: PropKind,
+    distance: number,
+    sideOffset: number,
+    rotY: number,
+    scale = 1
+  ): void {
     const rig = buildRoadsideProp(kind, this.textures);
+    if (scale !== 1) {
+      rig.root.scale.setScalar(scale);
+    }
     this.scene.add(rig.root);
-    this.props.push({ kind, rig, distance, sideOffset, rotY });
+    this.props.push({ kind, rig, distance, sideOffset, rotY, scale });
   }
 
   private hasOpenCorridorAt(
@@ -5373,6 +5839,7 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
       const ang0 = Math.atan(this.getRoadSlopeTangent(d0));
       const rx0 = Math.cos(ang0);
       const rz0 = Math.sin(ang0);
+      const bank0 = this.getRoadBankAngle(d0);
 
       const c1x = this.getRoadCenterX(d1) - playerCurveX;
       const c1y = this.getRoadHeightY(d1) - playerY;
@@ -5380,15 +5847,19 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
       const ang1 = Math.atan(this.getRoadSlopeTangent(d1));
       const rx1 = Math.cos(ang1);
       const rz1 = Math.sin(ang1);
+      const bank1 = this.getRoadBankAngle(d1);
+      const bankMid = this.getRoadBankAngle(dMid);
 
-      // 1. Stitched Road Asphalt Strip
+      // 1. Stitched Road Asphalt Strip (with subtle visual banking in sweeping curves)
       const aspPos = slot.asphaltMesh.geometry.attributes.position as THREE.BufferAttribute;
       const hw0 = info0.halfWidth;
       const hw1 = info1.halfWidth;
-      aspPos.setXYZ(0, c0x - hw0 * rx0, c0y, c0z - hw0 * rz0);
-      aspPos.setXYZ(1, c0x + hw0 * rx0, c0y, c0z + hw0 * rz0);
-      aspPos.setXYZ(2, c1x - hw1 * rx1, c1y, c1z - hw1 * rz1);
-      aspPos.setXYZ(3, c1x + hw1 * rx1, c1y, c1z + hw1 * rz1);
+      const bOff0 = hw0 * Math.sin(bank0);
+      const bOff1 = hw1 * Math.sin(bank1);
+      aspPos.setXYZ(0, c0x - hw0 * rx0, c0y - bOff0, c0z - hw0 * rz0);
+      aspPos.setXYZ(1, c0x + hw0 * rx0, c0y + bOff0, c0z + hw0 * rz0);
+      aspPos.setXYZ(2, c1x - hw1 * rx1, c1y - bOff1, c1z - hw1 * rz1);
+      aspPos.setXYZ(3, c1x + hw1 * rx1, c1y + bOff1, c1z + hw1 * rz1);
       aspPos.needsUpdate = true;
 
       const aspUv = slot.asphaltMesh.geometry.attributes.uv as THREE.BufferAttribute;
@@ -5401,32 +5872,32 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
       aspUv.needsUpdate = true;
       slot.asphaltMesh.material = this.roadMaterials[infoMid.zoneId];
 
-      // 2. Stitched Left & Right Terrain Shelves (5 columns each, noise-displaced, zero gaps or shading seams)
+      // 2. Stitched Left & Right Terrain Shelves extending across Band 1, Band 2 & Band 3 (up to 480m)
       const tMat = this.terrainMaterials[biomeMid];
       slot.leftTerrain.material = tMat;
       slot.rightTerrain.material = tMat;
 
-      leftCols0[0] = -(hw0 + 58);
-      leftCols0[1] = -(hw0 + 32);
-      leftCols0[2] = -(hw0 + 14);
-      leftCols0[3] = -(hw0 + 5);
+      leftCols0[0] = -(hw0 + 480);
+      leftCols0[1] = -(hw0 + 125);
+      leftCols0[2] = -(hw0 + 38);
+      leftCols0[3] = -(hw0 + 10);
       leftCols0[4] = -hw0 + 0.15;
-      leftCols1[0] = -(hw1 + 58);
-      leftCols1[1] = -(hw1 + 32);
-      leftCols1[2] = -(hw1 + 14);
-      leftCols1[3] = -(hw1 + 5);
+      leftCols1[0] = -(hw1 + 480);
+      leftCols1[1] = -(hw1 + 125);
+      leftCols1[2] = -(hw1 + 38);
+      leftCols1[3] = -(hw1 + 10);
       leftCols1[4] = -hw1 + 0.15;
 
       const ltPos = slot.leftTerrain.geometry.attributes.position as THREE.BufferAttribute;
       const ltNorm = slot.leftTerrain.geometry.attributes.normal as THREE.BufferAttribute;
       for (let c = 0; c < 5; c++) {
         const off0 = leftCols0[c];
-        const y0 = c0y + (c === 4 ? -0.04 : this.getTerrainSurfaceY(d0, off0, hw0));
+        const y0 = c0y + (c === 4 ? -bOff0 - 0.04 : this.getTerrainSurfaceY(d0, off0, hw0));
         ltPos.setXYZ(c, c0x + off0 * rx0, y0, c0z + off0 * rz0);
         writeTerrainNormal(ltNorm, c, d0, off0, hw0, rx0, rz0, y0);
 
         const off1 = leftCols1[c];
-        const y1 = c1y + (c === 4 ? -0.04 : this.getTerrainSurfaceY(d1, off1, hw1));
+        const y1 = c1y + (c === 4 ? -bOff1 - 0.04 : this.getTerrainSurfaceY(d1, off1, hw1));
         ltPos.setXYZ(5 + c, c1x + off1 * rx1, y1, c1z + off1 * rz1);
         writeTerrainNormal(ltNorm, 5 + c, d1, off1, hw1, rx1, rz1, y1);
       }
@@ -5434,26 +5905,26 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
       ltNorm.needsUpdate = true;
 
       rightCols0[0] = hw0 - 0.15;
-      rightCols0[1] = hw0 + 5;
-      rightCols0[2] = hw0 + 14;
-      rightCols0[3] = hw0 + 32;
-      rightCols0[4] = hw0 + 58;
+      rightCols0[1] = hw0 + 10;
+      rightCols0[2] = hw0 + 38;
+      rightCols0[3] = hw0 + 125;
+      rightCols0[4] = hw0 + 480;
       rightCols1[0] = hw1 - 0.15;
-      rightCols1[1] = hw1 + 5;
-      rightCols1[2] = hw1 + 14;
-      rightCols1[3] = hw1 + 32;
-      rightCols1[4] = hw1 + 58;
+      rightCols1[1] = hw1 + 10;
+      rightCols1[2] = hw1 + 38;
+      rightCols1[3] = hw1 + 125;
+      rightCols1[4] = hw1 + 480;
 
       const rtPos = slot.rightTerrain.geometry.attributes.position as THREE.BufferAttribute;
       const rtNorm = slot.rightTerrain.geometry.attributes.normal as THREE.BufferAttribute;
       for (let c = 0; c < 5; c++) {
         const off0 = rightCols0[c];
-        const y0 = c0y + (c === 0 ? -0.04 : this.getTerrainSurfaceY(d0, off0, hw0));
+        const y0 = c0y + (c === 0 ? bOff0 - 0.04 : this.getTerrainSurfaceY(d0, off0, hw0));
         rtPos.setXYZ(c, c0x + off0 * rx0, y0, c0z + off0 * rz0);
         writeTerrainNormal(rtNorm, c, d0, off0, hw0, rx0, rz0, y0);
 
         const off1 = rightCols1[c];
-        const y1 = c1y + (c === 0 ? -0.04 : this.getTerrainSurfaceY(d1, off1, hw1));
+        const y1 = c1y + (c === 0 ? bOff1 - 0.04 : this.getTerrainSurfaceY(d1, off1, hw1));
         rtPos.setXYZ(5 + c, c1x + off1 * rx1, y1, c1z + off1 * rz1);
         writeTerrainNormal(rtNorm, 5 + c, d1, off1, hw1, rx1, rz1, y1);
       }
@@ -5476,9 +5947,9 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
             ? this.riverWaterMat
             : this.oceanWaterMat;
         const wInner0 = hw0 + (biomeMid === 'river_fountains' || biomeMid === 'kerala_backwaters' ? 6.5 : 9.0);
-        const wOuter0 = hw0 + (biomeMid === 'river_fountains' || biomeMid === 'kerala_backwaters' ? 38.0 : 96.0);
+        const wOuter0 = hw0 + (biomeMid === 'river_fountains' || biomeMid === 'kerala_backwaters' ? 38.0 : 120.0);
         const wInner1 = hw1 + (biomeMid === 'river_fountains' || biomeMid === 'kerala_backwaters' ? 6.5 : 9.0);
-        const wOuter1 = hw1 + (biomeMid === 'river_fountains' || biomeMid === 'kerala_backwaters' ? 38.0 : 96.0);
+        const wOuter1 = hw1 + (biomeMid === 'river_fountains' || biomeMid === 'kerala_backwaters' ? 38.0 : 120.0);
         const wPos = slot.waterMesh.geometry.attributes.position as THREE.BufferAttribute;
         for (let c = 0; c < WATER_COLS; c++) {
           const t = WATER_COL_T[c];
@@ -5503,6 +5974,7 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
       );
       slot.group.rotation.y = -Math.atan(slope);
       slot.group.rotation.x = Math.atan(pitch);
+      slot.group.rotation.z = bankMid;
 
       const hideHubMedian = this.phase === 'garage' && dMid > -14 && dMid < 14;
       slot.medianMesh.visible = infoMid.hasMedian && !hideHubMedian;
@@ -5519,58 +5991,78 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
 
     for (let idx = 0; idx < this.hills.length; idx++) {
       const h = this.hills[idx];
-      if (h.distance < this.playerDistance - 40) {
-        h.distance += 336;
+      if (h.distance < this.playerDistance - 120) {
+        h.distance += 952;
       }
-      const biome = this.getBiomeAt(h.distance);
+      const { span, activeBiome: biome, nextBiome, transitionT } = this.getTransitionInfoAt(h.distance);
       const stateSpec = this.getStateAt(h.distance);
+      const curFlat = span.archetype === 'airport_city' || this.isFlatZoneBiome(biome);
+      const nextArch = this.getZoneArchetype(nextBiome);
+      const nextFlat = nextArch === 'airport_city' || this.isFlatZoneBiome(nextBiome);
+
       // Keep open ocean coastlines unobstructed on the water side
       if (stateSpec.hasWaterSide && stateSpec.waterKind === 'ocean' && h.sideOffset > 0) {
         h.mesh.visible = false;
         continue;
       }
-      if (!stateSpec.hasMountains && stateSpec.mountainScale < 0.45) {
+      // Strictly forbid mountains in flat Airport / City Outskirts & Coastal Heritage Plains (except smooth emergence in 500m transitions)
+      let transBlend = 1.0;
+      if (curFlat && (nextFlat || transitionT <= 0.05)) {
+        h.mesh.visible = false;
+        continue;
+      } else if (curFlat && !nextFlat) {
+        transBlend = transitionT;
+      } else if (!curFlat && nextFlat && transitionT > 0.01) {
+        transBlend = 1 - transitionT;
+      }
+
+      if (!stateSpec.hasMountains && stateSpec.mountainScale < 0.45 && transBlend >= 0.99) {
         h.mesh.visible = false;
         continue;
       }
       h.mesh.visible = true;
 
-      const mScale = Math.max(0.75, stateSpec.mountainScale);
-      if (stateSpec.mountainStyle === 'snow' || biome === 'snow_peaks' || biome === 'himalayas' || biome === 'ladakh_pangong') {
+      const effectiveBiome = curFlat && !nextFlat && transitionT > 0.45 ? nextBiome : biome;
+      const mScale = Math.max(0.75, stateSpec.mountainScale) * transBlend;
+      if (
+        stateSpec.mountainStyle === 'snow' ||
+        effectiveBiome === 'snow_peaks' ||
+        effectiveBiome === 'himalayas' ||
+        effectiveBiome === 'ladakh_pangong'
+      ) {
         if (h.mesh.geometry !== this.hillGeos.snow) h.mesh.geometry = this.hillGeos.snow;
         h.mesh.material = this.snowHillMat;
         h.mesh.scale.set(
-          1.35 + (idx % 3) * 0.28,
-          mScale * (0.72 + (idx % 4) * 0.16),
-          1.45
+          1.75 + (idx % 3) * 0.34,
+          mScale * (1.05 + (idx % 4) * 0.22),
+          1.85
         );
-      } else if (stateSpec.mountainStyle === 'dune' || biome === 'desert') {
+      } else if (stateSpec.mountainStyle === 'dune' || effectiveBiome === 'desert') {
         if (h.mesh.geometry !== this.hillGeos.dune) h.mesh.geometry = this.hillGeos.dune;
         h.mesh.material = this.desertHillMat;
         h.mesh.scale.set(
-          1.32 + (idx % 3) * 0.24,
-          mScale * (0.85 + (idx % 3) * 0.18),
-          1.48
+          1.65 + (idx % 3) * 0.28,
+          mScale * (0.95 + (idx % 3) * 0.2),
+          1.78
         );
       } else {
         if (h.mesh.geometry !== this.hillGeos.green) h.mesh.geometry = this.hillGeos.green;
         h.mesh.material = this.hillMat;
         h.mesh.scale.set(
-          1.28 + (idx % 3) * 0.26,
-          mScale * (0.78 + (idx % 4) * 0.16),
-          1.4
+          1.68 + (idx % 3) * 0.32,
+          mScale * (0.95 + (idx % 4) * 0.2),
+          1.78
         );
       }
 
-      // Sink mountain/dune skirt cleanly below lowest local road/valley contour so bases never float
       const baseRoadY = Math.min(
         this.getRoadHeightY(h.distance - 22),
         this.getRoadHeightY(h.distance),
         this.getRoadHeightY(h.distance + 22)
       );
-      let yFloorOffset = -3.4;
-      if (biome === 'mountain_ghats') {
-        yFloorOffset = h.sideOffset < 0 ? 1.5 : -15.5;
+      let yFloorOffset = -3.8;
+      if (effectiveBiome === 'mountain_ghats') {
+        yFloorOffset = h.sideOffset < 0 ? 1.5 : -16.0;
       }
       const x = this.getRoadCenterX(h.distance) - playerCurveX + h.sideOffset;
       const y = baseRoadY - playerY + yFloorOffset;
@@ -5866,19 +6358,18 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
           const h3 = hash2D(worldRow * 29 + k * 41, kind === 'grass' ? 37 : kind === 'shrub' ? 71 : 109);
           const d = rowBaseDist + (h1 - 0.5) * cache.spacing * 0.88;
           const biome = this.getBiomeAt(d);
+          const arch = this.getZoneArchetype(biome);
           const zoneInfo = this.getZoneInfoAt(d);
           const hw = zoneInfo.halfWidth;
           const side = k % 2 === 0 ? -1 : 1;
 
-          // Exclusions: paved urban complexes, water beds, desert woodland, and farmland interiors
+          // Exclusions: NO dense forests or woodland trees in Airport / City Outskirts, paved ports, desert woodland, or farmland interiors
           let vis = 1;
-          if (
-            biome === 'metropolis' ||
-            biome === 'airport_corridor' ||
-            biome === 'coastal_port'
-          ) {
+          if (biome === 'airport_corridor' || biome === 'coastal_port') {
             vis = 0;
-          } else if (kind === 'tree' && (biome === 'desert' || biome === 'farmlands')) {
+          } else if (kind === 'tree' && (arch === 'airport_city' || biome === 'desert' || biome === 'farmlands')) {
+            vis = 0;
+          } else if (arch === 'airport_city' && (kind === 'shrub' || (kind === 'grass' && h3 < 0.45))) {
             vis = 0;
           } else if (kind === 'grass' && biome === 'desert' && h3 < 0.58) {
             vis = 0;
@@ -5886,28 +6377,25 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
             vis = 0;
           }
 
+          // Strict Depth Bands: Band 1 Grass (X: 8-18), Band 2 Shrubs & Woodland Trees (X: 25-90)
           let offAbs: number;
           if (kind === 'grass') {
-            offAbs =
-              biome === 'mountain_ghats' && side < 0
-                ? hw + 3.2 + h2 * 14
-                : biome === 'farmlands'
-                  ? hw + 1.0 + h2 * 5.2
-                  : hw + 0.85 + h2 * 16.5;
+            const minGrass = Math.max(8.0, hw + 1.0);
+            offAbs = THREE.MathUtils.clamp(minGrass + h2 * (17.5 - minGrass), 8.0, 17.5);
           } else if (kind === 'shrub') {
-            offAbs =
-              biome === 'mountain_ghats' && side < 0
-                ? hw + 4.8 + h2 * 18
-                : hw + 3.8 + h2 * 22;
+            offAbs = 25.0 + h2 * 56.0;
           } else {
-            offAbs = hw + 17.5 + h2 * 34;
+            offAbs = 27.0 + h2 * 61.0;
           }
 
           const sideOffset = side * offAbs;
           if (
             side > 0 &&
-            (biome === 'river_fountains' || biome === 'sea_beach') &&
-            offAbs > hw + (biome === 'river_fountains' ? 4.2 : 7.0)
+            (biome === 'river_fountains' ||
+              biome === 'sea_beach' ||
+              biome === 'kerala_backwaters' ||
+              biome === 'ladakh_pangong') &&
+            offAbs > hw + 6.5
           ) {
             vis = 0;
           }
@@ -6093,7 +6581,8 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
 
     for (let i = this.props.length - 1; i >= 0; i--) {
       const p = this.props[i];
-      if (p.distance < this.playerDistance - ROAD_LOOKBACK - 38) {
+      const keepBehind = Math.abs(p.sideOffset) >= 110 ? 140 : ROAD_LOOKBACK + 38;
+      if (p.distance < this.playerDistance - keepBehind) {
         this.scene.remove(p.rig.root);
         this.props.splice(i, 1);
         continue;
@@ -6111,6 +6600,9 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
         p.kind === 'river_rail' ||
         p.kind === 'railway_track' ||
         p.kind === 'gantry' ||
+        p.kind === 'airport_gantry' ||
+        p.kind === 'heritage_sign' ||
+        p.kind === 'parking_bay' ||
         p.kind === 'finish_arch' ||
         p.kind === 'howrah_bridge' ||
         p.kind === 'prayer_flags' ||
@@ -6126,6 +6618,8 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
         p.kind === 'km_stone' ||
         p.kind === 'streetlamp' ||
         p.kind === 'electric_pole' ||
+        p.kind === 'boundary_wall' ||
+        p.kind === 'runway_lights' ||
         p.kind === 'airport_runway_strip' ||
         p.kind === 'port_quay_strip' ||
         p.kind === 'port_crane';
@@ -6151,6 +6645,9 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
         p.kind === 'market_shop_a' ||
         p.kind === 'market_shop_b' ||
         p.kind === 'beach_shack' ||
+        p.kind === 'parking_bay' ||
+        p.kind === 'boundary_wall' ||
+        p.kind === 'runway_lights' ||
         p.kind === 'airport_hangar' ||
         p.kind === 'airport_terminal' ||
         p.kind === 'airport_runway_strip' ||
@@ -6159,6 +6656,7 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
         p.kind === 'port_warehouse' ||
         p.kind === 'metro_pillar' ||
         p.kind === 'gantry' ||
+        p.kind === 'airport_gantry' ||
         p.kind === 'finish_arch' ||
         p.kind === 'howrah_bridge' ||
         p.kind === 'prayer_flags';
@@ -7224,51 +7722,57 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
       }
     }
 
-    // 2. Shoulder / Desert sand dust kick-up & heavy braking tire puff
-    const emitDust = (onShoulder || biome === 'desert') && spd > 8.5;
-    const emitBrake = brake && spd > 24;
+    // 2. Shoulder / Desert / District Gravel Dust Kick-Up & Heavy Braking Tire Puff
+    const isDustyBiome =
+      biome === 'desert' ||
+      biome === 'countryside' ||
+      biome === 'gujarat_kutch' ||
+      biome === 'ladakh_pangong' ||
+      biome === 'jaipur_pink';
+    const emitDust = (onShoulder || isDustyBiome || zone.zoneId === 'district_road') && spd > 7.5;
+    const emitBrake = brake && spd > 22;
     if (emitDust || emitBrake) {
-      this.fxDustAccum += dt * (emitBrake ? 34 : 20 + spd * 0.5);
+      this.fxDustAccum += dt * (emitBrake ? 34 : (onShoulder ? 28 : 16) + spd * 0.55);
       while (this.fxDustAccum >= 1) {
         this.fxDustAccum -= 1;
         const wheelOff = isCar ? (Math.random() > 0.5 ? -0.78 : 0.78) : 0;
-        const r = emitBrake ? 0.78 : 0.76;
-        const g = emitBrake ? 0.78 : 0.63;
-        const b = emitBrake ? 0.82 : 0.42;
+        const r = emitBrake ? 0.8 : 0.82;
+        const g = emitBrake ? 0.8 : 0.62;
+        const b = emitBrake ? 0.84 : 0.36;
         this.spawnMistParticle(
-          px + wheelOff + (Math.random() - 0.5) * 0.22,
-          py + 0.12 + Math.random() * 0.1,
+          px + wheelOff + (Math.random() - 0.5) * 0.24,
+          py + 0.12 + Math.random() * 0.12,
           rearZ,
-          (Math.random() - 0.5) * 1.8 + this.curWindAdd * 0.2,
-          0.75 + Math.random() * 1.35,
-          spd * 0.3 + 2.8 + Math.random() * 2.0,
+          (Math.random() - 0.5) * 2.1 + this.curWindAdd * 0.22,
+          0.85 + Math.random() * 1.55,
+          spd * 0.32 + 3.0 + Math.random() * 2.2,
           r,
           g,
           b,
-          0.34 + Math.random() * 0.26,
-          0.42 + Math.random() * 0.32
+          (onShoulder ? 0.44 : 0.32) + Math.random() * 0.26,
+          0.44 + Math.random() * 0.34
         );
       }
     }
 
-    // 3. Nitro / Boost exhaust glowing flame embers
+    // 3. Asphalt Xtreme Nitro / Boost Exhaust Flame Embers (Fiery Orange + Gold Core)
     if (this.isBoosting) {
-      this.fxSparkAccum += dt * 46;
+      this.fxSparkAccum += dt * 50;
       while (this.fxSparkAccum >= 1) {
         this.fxSparkAccum -= 1;
-        const cyan = Math.random() > 0.32;
+        const hotGold = Math.random() > 0.4;
         this.spawnSparkParticle(
           px + (isCar ? (Math.random() > 0.5 ? -0.45 : 0.45) : 0.22),
           py + (isCar ? 0.32 : 0.46),
           rearZ + 0.22,
-          (Math.random() - 0.5) * 1.4,
-          0.2 + (Math.random() - 0.5) * 0.9,
-          spd * 0.45 + 10 + Math.random() * 8,
-          cyan ? 0.28 : 1.0,
-          cyan ? 0.85 : 0.68,
-          cyan ? 1.0 : 0.22,
-          0.11 + Math.random() * 0.08,
-          0.16 + Math.random() * 0.14
+          (Math.random() - 0.5) * 1.5,
+          0.25 + (Math.random() - 0.5) * 0.95,
+          spd * 0.46 + 10.5 + Math.random() * 8,
+          1.0,
+          hotGold ? 0.82 : 0.38,
+          hotGold ? 0.24 : 0.05,
+          0.12 + Math.random() * 0.09,
+          0.18 + Math.random() * 0.14
         );
       }
     }
@@ -7435,7 +7939,7 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     fog.color.copy(_colorA).lerp(_colorB, t);
     fog.color.lerp(this.skyUniforms.uHorizonColor.value, 0.34);
     fog.color.lerp(this.curFogTint, 0.26);
-    fog.density = THREE.MathUtils.lerp(k0.fogDensity, k1.fogDensity, t) * 0.58 * this.curFogMult;
+    fog.density = THREE.MathUtils.lerp(k0.fogDensity, k1.fogDensity, t) * 0.34 * this.curFogMult;
 
     // Tint distant mountain ridges & dunes subtly toward atmospheric fog haze
     _colorA.setHex(0xffffff);
