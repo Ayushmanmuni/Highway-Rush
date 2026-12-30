@@ -4,6 +4,40 @@ export type HubViewMode = 'hub' | 'showroom';
 
 export type GameMode = 'stage' | 'endless' | 'time_attack';
 
+export type TrackId =
+  | 'national_highway_circuit'
+  | 'mountain_ghat_switchbacks'
+  | 'coastal_bay_gp';
+
+export interface TrackConfig {
+  id: TrackId;
+  name: string;
+  shortName: string;
+  region: string;
+  tagline: string;
+  description: string;
+  difficulty: 'Fast' | 'Balanced' | 'Technical';
+  roadHalfWidth: number;
+  barrierHalfWidth: number;
+  asphaltHex: number;
+  groundHex: number;
+  curbPrimaryHex: number;
+  curbSecondaryHex: number;
+  treeTintHex: number;
+  hasCoastalWater: boolean;
+  hasMountains: boolean;
+  controlPoints: [number, number, number][];
+}
+
+export interface ModeConfig {
+  id: GameMode;
+  name: string;
+  shortTag: string;
+  tagline: string;
+  description: string;
+  defaultLaps: number;
+}
+
 export type CameraMode = 'cockpit' | 'chase';
 
 export type VehicleCategory = 'bike' | 'car';
@@ -216,6 +250,14 @@ export interface RunOutcome {
   xpEarned: number;
 }
 
+export interface MinimapDot {
+  id: string;
+  x: number;
+  y: number;
+  color: number;
+  isPlayer?: boolean;
+}
+
 export interface HudSnapshot {
   phase: GamePhase;
   showroomOpen: boolean;
@@ -289,6 +331,27 @@ export interface HudSnapshot {
   runOutcome: RunOutcome | null;
   muted: boolean;
   webglError: string | null;
+  // Closed-loop circuit telemetry
+  lap: number;
+  totalLaps: number;
+  lapTimeSec: number;
+  bestLapTimeSec: number | null;
+  lastLapTimeSec: number | null;
+  sectorIndex: number;
+  sectorTimesSec: [number | null, number | null, number | null];
+  bestSectorTimesSec: [number | null, number | null, number | null];
+  lapDeltaSec: number | null;
+  tireTempC: number;
+  tireSlipRatio: number;
+  brakeTempRatio: number;
+  trackProgressRatio: number;
+  draftStrength: number;
+  trackId: TrackId;
+  trackName: string;
+  countdownSec: number;
+  countdownLabel: string | null;
+  minimapPath: string;
+  minimapDots: MinimapDot[];
 }
 
 export interface PersonalRecords {
@@ -305,6 +368,7 @@ export interface PersonalRecords {
   careerStage: number;
   preferredBike: BikeClassId;
   preferredMode: GameMode;
+  preferredTrack: TrackId;
   preferredSeason: SeasonPreference;
   preferredWeather: WeatherPhenomenonId;
   bikeUpgrades: Record<BikeClassId, BikeUpgradeLevels>;

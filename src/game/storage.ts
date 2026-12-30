@@ -6,6 +6,7 @@ import {
   UPGRADE_MAX_LEVEL,
   WEATHER_PHENOMENON_ORDER,
 } from './constants';
+import { TRACKS } from './gameConfig';
 import {
   ActiveMission,
   BikeClassId,
@@ -17,6 +18,7 @@ import {
   PersonalRecords,
   RunOutcome,
   SeasonPreference,
+  TrackId,
   UpgradeStatKey,
   WeatherPhenomenonId,
 } from './types';
@@ -128,6 +130,7 @@ const DEFAULT_RECORDS: PersonalRecords = {
   careerStage: 1,
   preferredBike: 'commuter',
   preferredMode: 'stage',
+  preferredTrack: TRACKS[0].id,
   preferredSeason: 'auto',
   preferredWeather: 'auto',
   bikeUpgrades: createAllUpgradesMap(),
@@ -175,6 +178,13 @@ function sanitizeWeather(val: unknown): WeatherPhenomenonId {
   return 'auto';
 }
 
+function sanitizeTrackId(val: unknown): TrackId {
+  if (typeof val === 'string' && TRACKS.some((t) => t.id === val)) {
+    return val as TrackId;
+  }
+  return TRACKS[0].id;
+}
+
 export function loadPersonalRecords(): PersonalRecords {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
@@ -215,6 +225,7 @@ export function loadPersonalRecords(): PersonalRecords {
         parsed.preferredMode === 'time_attack'
           ? parsed.preferredMode
           : 'stage',
+      preferredTrack: sanitizeTrackId(parsed.preferredTrack),
       preferredSeason:
         parsed.preferredSeason === 'auto' ||
         parsed.preferredSeason === 'spring' ||
@@ -258,6 +269,13 @@ export function updatePreferredBike(bike: BikeClassId): PersonalRecords {
 export function updatePreferredMode(mode: GameMode): PersonalRecords {
   const current = loadPersonalRecords();
   current.preferredMode = mode;
+  savePersonalRecords(current);
+  return current;
+}
+
+export function updatePreferredTrack(trackId: TrackId): PersonalRecords {
+  const current = loadPersonalRecords();
+  current.preferredTrack = trackId;
   savePersonalRecords(current);
   return current;
 }

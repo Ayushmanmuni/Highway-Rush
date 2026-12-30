@@ -1,6 +1,11 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { HighwayAudioEngine } from './audio';
+import { CircuitTrack, TrackSample, createTrackSample } from './CircuitTrack';
 import {
   INDIA_STATES_AND_UTS,
   INDIA_STATE_MAP,
@@ -52,6 +57,11 @@ import {
 } from './models';
 import { createProceduralTextures, ProceduralTextureSet } from './textures';
 import {
+  getModeConfig,
+  getTrackConfig,
+  TRACKS,
+} from './gameConfig';
+import {
   ActivePhenomenonId,
   BikeClassId,
   BikeSpec,
@@ -64,12 +74,14 @@ import {
   GtaBannerInfo,
   HudSnapshot,
   LiveryId,
+  MinimapDot,
   RivalRankEntry,
   RoadZoneId,
   RunOutcome,
   SeasonId,
   SeasonPreference,
   TouchInputState,
+  TrackId,
   WeatherPhenomenonId,
 } from './types';
 
@@ -88,15 +100,32 @@ const _volUp = new THREE.Vector3(0, 1, 0);
 const _volLightDir = new THREE.Vector3();
 const _volShaftQuat = new THREE.Quaternion();
 
+// Zero-allocation circuit simulation scratch objects
+const FIXED_DT = 1 / 60;
+const LAP_LUT_BINS = 1024;
+const _pSample: TrackSample = createTrackSample();
+const _pLookSample: TrackSample = createTrackSample();
+const _rSample: TrackSample = createTrackSample();
+const _rLookSample: TrackSample = createTrackSample();
+const _vRotMat = new THREE.Matrix4();
+const _vBasisFwd = new THREE.Vector3();
+const _vBasisRight = new THREE.Vector3();
+const _vBasisUp = new THREE.Vector3();
+const _vQuatA = new THREE.Quaternion();
+const _vQuatB = new THREE.Quaternion();
+const _vAxisZ = new THREE.Vector3(0, 0, 1);
+const _vCamPos = new THREE.Vector3();
+const _vCamLook = new THREE.Vector3();
+
 // Randomized starting day-time parts across every Indian daylight/night cycle
 const START_DAY_HOURS = [5.35, 7.0, 12.15, 16.9, 18.75, 22.1];
 
-const SEGMENT_COUNT = 135;
-const SEGMENT_LENGTH = 3.6;
+const SEGMENT_COUNT = 84;
+const SEGMENT_LENGTH = 5.4;
 const ROAD_LOOKBACK = 21.6;
 const TRANSITION_STRIP_METERS = 500;
-const BAND1_MAX_AHEAD = 360;
-const BAND3_HORIZON_METERS = 860;
+const BAND1_MAX_AHEAD = 230;
+const BAND3_HORIZON_METERS = 780;
 const WATER_COLS = 10;
 const WATER_COL_T = Array.from({ length: WATER_COLS }, (_, c) =>
   Math.pow(c / (WATER_COLS - 1), 1.35)
@@ -132,6 +161,10 @@ interface RoadSegmentSlot {
   medianMesh: THREE.Mesh;
   chowkCrossMesh: THREE.Mesh;
   speedBreakerMesh: THREE.Mesh;
+  cachedSegIdx: number;
+  cachedAnchorDist: number;
+  cachedGarageHide: boolean;
+  cachedHasMedian: boolean;
 }
 
 interface BiomeSpan {
@@ -234,6 +267,10 @@ interface RivalState {
   aggression: number;
   leanAngle: number;
   lastRankDrawn: number;
+  aiLineBias: number;
+  overtakeSide: -1 | 0 | 1;
+  overtakeTimer: number;
+  draftBoost: number;
 }
 
 interface HornWave {
@@ -250,6 +287,11 @@ export class HighwayEngine {
   private renderer!: THREE.WebGLRenderer;
   private scene!: THREE.Scene;
   private camera!: THREE.PerspectiveCamera;
+  private composer: EffectComposer | null = null;
+  private bloomPass: UnrealBloomPass | null = null;
+  private graphicsQuality: 'low' | 'medium' | 'high' = 'medium';
+  private circuitTrack!: CircuitTrack;
+  private circuitGroup!: THREE.Group;
   private textures!: ProceduralTextureSet;
   private audio = new HighwayAudioEngine();
   private isSoftwareGl = false;
@@ -367,6 +409,7 @@ export class HighwayEngine {
     snow: THREE.BufferGeometry;
     dune: THREE.BufferGeometry;
   };
+  private roadGroup = new THREE.Group();
   private roadSegments: RoadSplineSeg[] = [];
   private segments: RoadSegmentSlot[] = [];
   private hills: HillSlot[] = [];
@@ -381,6 +424,7 @@ export class HighwayEngine {
   private shrubCache!: FoliageLayerCache;
   private woodlandCache!: FoliageLayerCache;
   private props: PropSlot[] = [];
+  private propPool = new Map<PropKind, PropRig[]>();
   private traffic: TrafficEntity[] = [];
   private cattle: CattleEntity[] = [];
   private hornWaves: HornWave[] = [];
@@ -463,9 +507,15 @@ export class HighwayEngine {
     sedan_turbo: 'factory',
     suv_4x4: 'factory',
   };
+  // Circuit track & vehicle state
+  private trackId: TrackId = TRACKS[0].id;
   private playerDistance = 0;
-  private playerLaneX = -3.4;
+  private playerLaneX = -2.2;
+  private playerLatVel = 0;
+  private playerYawOffset = 0;
+  private playerPitch = 0;
   private playerSpeedMs = 0;
+  private engineTorqueSmooth = 0;
   private playerLean = 0;
   private steerSmooth = 0;
   private riderTuck = 0;
@@ -477,6 +527,12 @@ export class HighwayEngine {
   private boostCharge = 35;
   private isBoosting = false;
   private isDrafting = false;
+  private countdownTimer = 0;
+  private lastCountdownBeep = -1;
+  private goBannerTimer = 0;
+  private crowdEnergy = 0.18;
+  private crowdTime = 0;
+  private isOnCurbNow = false;
   private score = 0;
   private comboCount = 1;
   private comboTimer = 0;
@@ -540,10 +596,40 @@ export class HighwayEngine {
     boost: false,
     highBeam: false,
   };
-  private garageOrbitAngle = 0.55;
+  private garageOrbitAngle = 0.46;
   private hornLatch = false;
   private highBeamLatch = false;
   private camLatch = false;
+
+  // Circuit racing telemetry, fixed-step accumulator & helmet-cam springs
+  private physicsAccum = 0;
+  private lap = 1;
+  private totalLaps = 3;
+  private lapTimeSec = 0;
+  private bestLapTimeSec: number | null = null;
+  private lastLapTimeSec: number | null = null;
+  private sectorIndex: 1 | 2 | 3 = 1;
+  private sectorTimesSec: [number | null, number | null, number | null] = [null, null, null];
+  private bestSectorTimesSec: [number | null, number | null, number | null] = [null, null, null];
+  private lapDeltaSec: number | null = null;
+  private curLapLut = new Float32Array(LAP_LUT_BINS);
+  private bestLapLut = new Float32Array(LAP_LUT_BINS);
+  private tireTempC = 68;
+  private tireSlipRatio = 0;
+  private brakeTempRatio = 0;
+  private draftStrength = 0;
+  private throttleLoadSmooth = 0;
+  private isBrakingNow = false;
+  private prevRivalRelS = new Float32Array(8);
+  private camPitchSpring = 0;
+  private camPitchSpringVel = 0;
+  private camRollSpring = 0;
+  private camRollSpringVel = 0;
+  private camLatLag = 0;
+  private camLatLagVel = 0;
+  private camWorldX = 0;
+  private camWorldY = 2.55;
+  private camWorldZ = 4.35;
 
   // Loop
   private frameId = 0;
@@ -552,76 +638,174 @@ export class HighwayEngine {
   private dashUpdateAccum = 0;
   private disposed = false;
   private webglError: string | null = null;
+  private gpuDisabledInBrowser = false;
+  private contextLostHandler = (e: Event): void => {
+    e.preventDefault();
+    console.warn('[HighwayEngine] WebGL context lost.');
+    this.webglError = 'WebGL context was lost. Click Retry 3D or reload to continue.';
+    this.emitHudSnapshot();
+  };
+  private contextRestoredHandler = (): void => {
+    this.webglError = null;
+    this.emitHudSnapshot();
+  };
+  private contextCreationErrorHandler = (e: Event): void => {
+    const statusMsg = (e as WebGLContextEvent).statusMessage || 'Unknown WebGL creation error';
+    if (/GL_VENDOR\s*=\s*Disabled|GL_RENDERER\s*=\s*Disabled/i.test(statusMsg)) {
+      this.gpuDisabledInBrowser = true;
+    }
+    console.warn('[HighwayEngine] webglcontextcreationerror:', statusMsg);
+  };
 
   constructor(
     container: HTMLElement,
     initialBike: BikeClassId,
     onHudUpdate: (snapshot: HudSnapshot) => void,
-    onGameOver: (snapshot: HudSnapshot, status: 'victory' | 'time_up' | 'wrecked') => void
+    onGameOver: (snapshot: HudSnapshot, status: 'victory' | 'time_up' | 'wrecked') => void,
+    initialQuality: 'low' | 'medium' | 'high' = 'medium',
+    initialShadows = true
   ) {
     this.container = container;
     this.selectedBike = initialBike;
     this.onHudUpdate = onHudUpdate;
     this.onGameOver = onGameOver;
+    this.graphicsQuality = initialQuality;
+    this.shadowsEnabled = initialShadows;
 
     this.initScene();
+    if (this.webglError) {
+      this.emitHudSnapshot();
+      return;
+    }
     this.attachEvents();
     this.emitHudSnapshot();
     this.startLoop();
   }
 
-  private detectSoftwareWebGL(): boolean {
-    try {
-      const probeCanvas = document.createElement('canvas');
-      const gl = probeCanvas.getContext('webgl2') || probeCanvas.getContext('webgl');
-      if (!gl) return true;
-      const ext = gl.getExtension('WEBGL_debug_renderer_info');
-      const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
-      const gpu = String(gl.getParameter(param) ?? '');
-      gl.getExtension('WEBGL_lose_context')?.loseContext();
-      return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
-    } catch {
-      return true;
+  private createWebGLContext(canvas: HTMLCanvasElement): {
+    gl: WebGL2RenderingContext | WebGLRenderingContext | null;
+    isSoftware: boolean;
+    isWebGL2: boolean;
+  } {
+    this.gpuDisabledInBrowser = false;
+    canvas.addEventListener('webglcontextcreationerror', this.contextCreationErrorHandler);
+
+    const attempts: Array<{
+      kind: 'webgl2' | 'webgl';
+      opts: WebGLContextAttributes;
+    }> = [
+      {
+        kind: 'webgl2',
+        opts: {
+          antialias: false,
+          powerPreference: 'default',
+          failIfMajorPerformanceCaveat: false,
+        },
+      },
+      {
+        kind: 'webgl2',
+        opts: {
+          antialias: false,
+          failIfMajorPerformanceCaveat: false,
+        },
+      },
+      {
+        kind: 'webgl',
+        opts: {
+          antialias: false,
+          powerPreference: 'default',
+          failIfMajorPerformanceCaveat: false,
+        },
+      },
+    ];
+
+    for (const attempt of attempts) {
+      if (this.gpuDisabledInBrowser) break;
+      try {
+        const gl =
+          attempt.kind === 'webgl2'
+            ? canvas.getContext('webgl2', attempt.opts)
+            : canvas.getContext('webgl', attempt.opts);
+        if (gl) {
+          let gpu = '';
+          try {
+            const ext = gl.getExtension('WEBGL_debug_renderer_info');
+            const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+            gpu = String(gl.getParameter(param) ?? '');
+          } catch (infoErr) {
+            console.warn('[HighwayEngine] Failed reading WebGL renderer info:', infoErr);
+          }
+          return {
+            gl,
+            isSoftware: /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu),
+            isWebGL2: attempt.kind === 'webgl2',
+          };
+        }
+      } catch (err) {
+        console.warn(`[HighwayEngine] ${attempt.kind} getContext failed:`, attempt.opts, err);
+      }
     }
+
+    return { gl: null, isSoftware: true, isWebGL2: false };
   }
 
   private initScene(): void {
-    this.isSoftwareGl = this.detectSoftwareWebGL();
+    const canvasEl = document.createElement('canvas');
+    const { gl, isSoftware, isWebGL2 } = this.createWebGLContext(canvasEl);
+    this.isSoftwareGl = isSoftware;
+    if (!gl) {
+      console.warn(
+        '[HighwayEngine] WebGL is disabled or unavailable in this browser environment.'
+      );
+      canvasEl.removeEventListener('webglcontextcreationerror', this.contextCreationErrorHandler);
+      this.webglError = this.gpuDisabledInBrowser
+        ? 'WebGL is disabled in this browser session. Enable Graphics Acceleration in browser settings (chrome://settings/system) and restart the browser.'
+        : 'WebGL rendering context could not be initialized on this device. Try enabling Graphics Acceleration in browser settings or restarting the browser.';
+      return;
+    }
 
     try {
       this.renderer = new THREE.WebGLRenderer({
-        antialias: !this.isSoftwareGl,
-        powerPreference: 'high-performance',
+        canvas: canvasEl,
+        context: gl,
+        antialias: false,
+        powerPreference: 'default',
       });
-    } catch {
-      this.webglError = 'WebGL rendering context could not be initialized on this device.';
+    } catch (err) {
+      console.error(
+        `[HighwayEngine] THREE.WebGLRenderer initialization failed (WebGL${isWebGL2 ? '2' : '1'}):`,
+        err
+      );
+      canvasEl.removeEventListener('webglcontextcreationerror', this.contextCreationErrorHandler);
+      this.webglError =
+        'WebGL rendering context could not be initialized on this device. Check browser console for details or enable Graphics Acceleration.';
       return;
     }
 
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.0;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    const targetDpr =
+      this.isSoftwareGl || this.graphicsQuality === 'low'
+        ? 1
+        : this.graphicsQuality === 'medium'
+        ? Math.min(window.devicePixelRatio || 1, 1.25)
+        : Math.min(window.devicePixelRatio || 1, 1.5);
+    this.renderer.setPixelRatio(targetDpr);
     this.renderer.setSize(
       this.container.clientWidth || window.innerWidth,
       this.container.clientHeight || window.innerHeight
     );
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.enabled =
+      !this.isSoftwareGl && this.graphicsQuality !== 'low' && this.shadowsEnabled;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     const canvas = this.renderer.domElement;
     canvas.style.display = 'block';
     canvas.style.width = '100%';
     canvas.style.height = '100%';
-    canvas.addEventListener('webglcontextlost', (e) => {
-      e.preventDefault();
-      this.webglError = 'WebGL context was lost. Please reload to continue.';
-      this.emitHudSnapshot();
-    });
-    canvas.addEventListener('webglcontextrestored', () => {
-      this.webglError = null;
-      this.emitHudSnapshot();
-    });
+    canvas.addEventListener('webglcontextlost', this.contextLostHandler);
+    canvas.addEventListener('webglcontextrestored', this.contextRestoredHandler);
 
     this.container.innerHTML = '';
     this.container.appendChild(canvas);
@@ -635,13 +819,16 @@ export class HighwayEngine {
     this.camera = new THREE.PerspectiveCamera(68, aspect, 0.12, 1250);
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.09).texture;
     pmrem.dispose();
 
     this.textures = createProceduralTextures(this.renderer.capabilities.getMaxAnisotropy());
     this.timeHours24 = this.pickRandomStartHour();
 
     this.setupLightingAndSky();
+    this.circuitTrack = new CircuitTrack(getTrackConfig(this.trackId));
+    this.circuitGroup = this.circuitTrack.buildCircuitGroup(this.textures, this.graphicsQuality);
+    this.scene.add(this.circuitGroup);
     this.setupRoadAndHorizonPool();
     this.setupInstancedFoliage();
     this.setupPlayerBikes();
@@ -649,10 +836,30 @@ export class HighwayEngine {
     this.setupRivals();
     this.setupHornAndSpeedEffects();
 
+    // Disable legacy scrolling highway pool in favor of static closed-loop GP circuit
+    this.setHighwaySceneryVisible(false);
+    this.circuitGroup.visible = true;
+
     this.resetWorldObjects();
     this.applyDayNightCycle(this.timeHours24);
 
-    if (!this.isSoftwareGl) {
+    if (!this.isSoftwareGl && isWebGL2 && this.graphicsQuality !== 'low') {
+      const w = this.container.clientWidth || window.innerWidth;
+      const h = Math.max(1, this.container.clientHeight || window.innerHeight);
+      const rt = new THREE.WebGLRenderTarget(w, h, {
+        type: THREE.HalfFloatType,
+        samples: 0,
+      });
+      this.composer = new EffectComposer(this.renderer, rt);
+      this.composer.addPass(new RenderPass(this.scene, this.camera));
+      this.bloomPass = new UnrealBloomPass(
+        new THREE.Vector2(Math.max(1, Math.floor(w * 0.5)), Math.max(1, Math.floor(h * 0.5))),
+        0.2,
+        0.22,
+        0.95
+      );
+      this.composer.addPass(this.bloomPass);
+      this.composer.addPass(new OutputPass());
       this.renderer.compile(this.scene, this.camera);
     }
   }
@@ -663,8 +870,8 @@ export class HighwayEngine {
 
     this.sunLight = new THREE.DirectionalLight(0xffa94d, 1.95);
     this.sunLight.castShadow = !this.isSoftwareGl;
-    this.sunLight.shadow.mapSize.width = 2048;
-    this.sunLight.shadow.mapSize.height = 2048;
+    this.sunLight.shadow.mapSize.width = 1024;
+    this.sunLight.shadow.mapSize.height = 1024;
     this.sunLight.shadow.camera.near = 4;
     this.sunLight.shadow.camera.far = 112;
     this.sunLight.shadow.camera.left = -18;
@@ -1275,46 +1482,42 @@ export class HighwayEngine {
       national_highway: new THREE.MeshPhysicalMaterial({
         map: this.textures.asphaltNH,
         normalMap: this.textures.asphaltNormal,
-        normalScale: new THREE.Vector2(0.8, 0.8),
-        roughnessMap: this.textures.asphaltRoughness,
-        roughness: 0.72,
-        metalness: 0.08,
-        clearcoat: 0.25,
-        clearcoatRoughness: 0.12,
-        envMapIntensity: 1.35,
+        normalScale: new THREE.Vector2(0.75, 0.75),
+        roughness: 0.94,
+        metalness: 0.0,
+        clearcoat: 0,
+        clearcoatRoughness: 0.3,
+        envMapIntensity: 0.1,
       }),
       state_highway: new THREE.MeshPhysicalMaterial({
         map: this.textures.asphaltSH,
         normalMap: this.textures.asphaltNormal,
-        normalScale: new THREE.Vector2(0.85, 0.85),
-        roughnessMap: this.textures.asphaltRoughness,
-        roughness: 0.75,
-        metalness: 0.07,
-        clearcoat: 0.25,
-        clearcoatRoughness: 0.12,
-        envMapIntensity: 1.35,
+        normalScale: new THREE.Vector2(0.8, 0.8),
+        roughness: 0.95,
+        metalness: 0.0,
+        clearcoat: 0,
+        clearcoatRoughness: 0.3,
+        envMapIntensity: 0.1,
       }),
       district_road: new THREE.MeshPhysicalMaterial({
         map: this.textures.asphaltDistrict,
         normalMap: this.textures.asphaltNormal,
-        normalScale: new THREE.Vector2(0.92, 0.92),
-        roughnessMap: this.textures.asphaltRoughness,
-        roughness: 0.78,
-        metalness: 0.06,
-        clearcoat: 0.2,
-        clearcoatRoughness: 0.14,
-        envMapIntensity: 1.25,
+        normalScale: new THREE.Vector2(0.85, 0.85),
+        roughness: 0.97,
+        metalness: 0.0,
+        clearcoat: 0,
+        clearcoatRoughness: 0.3,
+        envMapIntensity: 0.08,
       }),
       marketplace: new THREE.MeshPhysicalMaterial({
         map: this.textures.asphaltMarket,
         normalMap: this.textures.asphaltNormal,
-        normalScale: new THREE.Vector2(0.82, 0.82),
-        roughnessMap: this.textures.asphaltRoughness,
-        roughness: 0.75,
-        metalness: 0.07,
-        clearcoat: 0.25,
-        clearcoatRoughness: 0.12,
-        envMapIntensity: 1.3,
+        normalScale: new THREE.Vector2(0.78, 0.78),
+        roughness: 0.95,
+        metalness: 0.0,
+        clearcoat: 0,
+        clearcoatRoughness: 0.3,
+        envMapIntensity: 0.1,
       }),
     };
 
@@ -1871,6 +2074,8 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     const breakerGeo = new THREE.CylinderGeometry(0.18, 0.24, 1, 10);
     breakerGeo.rotateZ(Math.PI / 2);
 
+    this.scene.add(this.roadGroup);
+
     for (let i = 0; i < SEGMENT_COUNT; i++) {
       const group = new THREE.Group();
       group.rotation.order = 'YXZ';
@@ -1920,12 +2125,12 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
       waterMesh.visible = false;
       waterMesh.receiveShadow = true;
 
-      // World-space vertex-stitched meshes added directly to scene for zero inter-segment cracks
-      this.scene.add(asphaltMesh, leftTerrain, rightTerrain, waterMesh);
+      // Anchor-relative world-space stitched meshes grouped in roadGroup to skip unchanged vertex uploads
+      this.roadGroup.add(asphaltMesh, leftTerrain, rightTerrain, waterMesh);
 
       const medianMesh = new THREE.Mesh(medianGeo, this.medianMat);
       medianMesh.position.y = 0.18;
-      medianMesh.castShadow = true;
+      medianMesh.castShadow = false;
       group.add(medianMesh);
 
       const chowkCrossMesh = new THREE.Mesh(chowkGeo, this.chowkMat);
@@ -1940,7 +2145,7 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
       speedBreakerMesh.visible = false;
       group.add(speedBreakerMesh);
 
-      this.scene.add(group);
+      this.roadGroup.add(group);
       this.segments.push({
         group,
         asphaltMesh,
@@ -1950,6 +2155,10 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
         medianMesh,
         chowkCrossMesh,
         speedBreakerMesh,
+        cachedSegIdx: -999999,
+        cachedAnchorDist: -999999,
+        cachedGarageHide: false,
+        cachedHasMedian: true,
       });
     }
 
@@ -2012,12 +2221,12 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     bayFloor.receiveShadow = true;
     const bayRing = new THREE.Mesh(
       new THREE.RingGeometry(3.05, 3.36, 48).rotateX(-Math.PI / 2),
-      new THREE.MeshBasicMaterial({ color: 0xff5500, side: THREE.DoubleSide })
+      new THREE.MeshBasicMaterial({ color: 0xff5500 })
     );
     bayRing.position.y = 0.05;
     const bayOuterRing = new THREE.Mesh(
       new THREE.RingGeometry(4.2, 4.34, 48).rotateX(-Math.PI / 2),
-      new THREE.MeshBasicMaterial({ color: 0xfacc15, side: THREE.DoubleSide })
+      new THREE.MeshBasicMaterial({ color: 0xfacc15 })
     );
     bayOuterRing.position.y = 0.045;
     const bayWall = new THREE.Mesh(
@@ -2299,6 +2508,10 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
         aggression: tpl.aggression,
         leanAngle: 0,
         lastRankDrawn: -1,
+        aiLineBias: ((idx % 3) - 1) * 0.95,
+        overtakeSide: 0,
+        overtakeTimer: 0,
+        draftBoost: 0,
       };
     });
   }
@@ -2311,7 +2524,6 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
         color: 0xf59e0b,
         transparent: true,
         opacity: 0,
-        side: THREE.DoubleSide,
         depthWrite: false,
       });
       const mesh = new THREE.Mesh(ringGeo, mat);
@@ -3072,8 +3284,19 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     this.traffic = [];
     this.cattle.forEach((c) => this.scene.remove(c.rig.root));
     this.cattle = [];
-    this.props.forEach((p) => this.scene.remove(p.rig.root));
+    for (const p of this.props) {
+      p.rig.root.visible = false;
+      let pool = this.propPool.get(p.kind);
+      if (!pool) {
+        pool = [];
+        this.propPool.set(p.kind, pool);
+      }
+      pool.push(p.rig);
+    }
     this.props = [];
+    for (const s of this.segments) {
+      s.cachedSegIdx = -999999;
+    }
 
     this.roadSegments = [];
     this.initBiomeSequence();
@@ -3111,22 +3334,23 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
       h.distance = this.playerDistance + Math.floor(idx / 2) * 68;
     });
 
-    this.updateRoadSegments();
-    this.populateAhead(BAND3_HORIZON_METERS);
+    this.setHighwaySceneryVisible(false);
   }
 
   public selectBike(bikeId: BikeClassId): void {
     this.selectedBike = bikeId;
-    (Object.keys(this.playerRigs) as BikeClassId[]).forEach((id) => {
-      this.playerRigs[id].root.visible = id === bikeId;
-    });
-    this.activePlayerRig = this.playerRigs[bikeId];
-    const isCar = BIKE_SPECS[bikeId].category === 'car';
-    this.rivals.forEach((r) => {
-      r.rig = isCar ? r.carRig : r.bikeRig;
-      r.bikeRig.root.visible = this.phase === 'racing' && !isCar;
-      r.carRig.root.visible = this.phase === 'racing' && isCar;
-    });
+    if (this.playerRigs) {
+      (Object.keys(this.playerRigs) as BikeClassId[]).forEach((id) => {
+        this.playerRigs[id].root.visible = id === bikeId;
+      });
+      this.activePlayerRig = this.playerRigs[bikeId];
+      const isCar = BIKE_SPECS[bikeId].category === 'car';
+      this.rivals.forEach((r) => {
+        r.rig = isCar ? r.carRig : r.bikeRig;
+        r.bikeRig.root.visible = this.phase === 'racing' && !isCar;
+        r.carRig.root.visible = this.phase === 'racing' && isCar;
+      });
+    }
     this.emitHudSnapshot();
   }
 
@@ -3160,19 +3384,22 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
 
   public setBikeLiveries(liveries: Record<BikeClassId, LiveryId>): void {
     this.bikeLiveries = { ...this.bikeLiveries, ...liveries };
-    (Object.keys(this.playerRigs) as BikeClassId[]).forEach((id) => {
-      const rig = this.playerRigs[id];
-      const livId = this.bikeLiveries[id] ?? 'factory';
-      const targetColor = livId === 'factory' ? BIKE_SPECS[id].bodyColor : LIVERIES[livId].bodyColor;
-      rig.paintMat.color.setHex(targetColor);
-      if (rig.extraPaintMats) {
-        for (const m of rig.extraPaintMats) m.color.setHex(targetColor);
-      }
-    });
+    if (this.playerRigs) {
+      (Object.keys(this.playerRigs) as BikeClassId[]).forEach((id) => {
+        const rig = this.playerRigs[id];
+        const livId = this.bikeLiveries[id] ?? 'factory';
+        const targetColor = livId === 'factory' ? BIKE_SPECS[id].bodyColor : LIVERIES[livId].bodyColor;
+        rig.paintMat.color.setHex(targetColor);
+        if (rig.extraPaintMats) {
+          for (const m of rig.extraPaintMats) m.color.setHex(targetColor);
+        }
+      });
+    }
     this.emitHudSnapshot();
   }
 
   public setCustomColor(color: number | null): void {
+    if (!this.playerRigs) return;
     const id = this.selectedBike;
     const rig = this.playerRigs[id];
     if (rig && rig.paintMat) {
@@ -3184,16 +3411,37 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     }
   }
 
-  private setHighwaySceneryVisible(visible: boolean): void {
-    for (const s of this.segments) {
-      s.asphaltMesh.visible = visible;
-      s.leftTerrain.visible = visible;
-      s.rightTerrain.visible = visible;
-      s.group.visible = visible;
-      if (!visible) s.waterMesh.visible = false;
+  public setTrack(trackId: TrackId): void {
+    if (this.trackId === trackId && this.circuitTrack) {
+      this.emitHudSnapshot();
+      return;
     }
+    this.trackId = trackId;
+    if (this.scene && this.textures) {
+      if (this.circuitGroup) {
+        this.scene.remove(this.circuitGroup);
+      }
+      this.circuitTrack?.dispose();
+      this.circuitTrack = new CircuitTrack(getTrackConfig(trackId));
+      this.circuitGroup = this.circuitTrack.buildCircuitGroup(this.textures, this.graphicsQuality);
+      this.circuitGroup.visible = this.phase === 'racing' || !this.showroomOpen;
+      this.scene.add(this.circuitGroup);
+      if (this.gameMode === 'stage') {
+        this.targetDistanceMeters = Math.round(this.circuitTrack.trackLength * (this.totalLaps || 3));
+      }
+    }
+    this.emitHudSnapshot();
+  }
+
+  private setHighwaySceneryVisible(visible: boolean): void {
+    if (!this.roadGroup) return;
+    this.roadGroup.visible = visible;
+    if (this.instancedGrassMesh) this.instancedGrassMesh.visible = visible;
+    if (this.instancedShrubMesh) this.instancedShrubMesh.visible = visible;
+    if (this.instancedWoodlandTrunks) this.instancedWoodlandTrunks.visible = visible;
+    if (this.instancedWoodlandCrowns) this.instancedWoodlandCrowns.visible = visible;
     for (const h of this.hills) {
-      if (!visible) h.mesh.visible = false;
+      h.mesh.visible = visible;
     }
     for (const p of this.props) {
       p.rig.root.visible = visible;
@@ -3202,12 +3450,14 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
 
   public setShowroomOpen(open: boolean): void {
     this.showroomOpen = open;
-    if (this.phase === 'garage') {
-      this.garageOrbitAngle = open ? 0.68 : 0.45;
+    if (!this.webglError && this.phase === 'garage' && this.scene) {
+      this.garageOrbitAngle = open ? 0.68 : 0.46;
       this.showroomBayGroup.visible = open;
+      this.garagePlinth.visible = open;
       this.showroomSpot.intensity = open ? 72 : 0;
       this.showroomSpot.castShadow = !this.isSoftwareGl && open;
-      this.setHighwaySceneryVisible(!open);
+      this.setHighwaySceneryVisible(false);
+      if (this.circuitGroup) this.circuitGroup.visible = !open;
       this.updateSeasonAndWeather(0, true);
       this.applyDayNightCycle(this.timeHours24);
     }
@@ -3216,7 +3466,7 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
 
   public setWeatherPhenomenon(pref: WeatherPhenomenonId): void {
     this.weatherPreference = pref;
-    if (this.phase === 'garage') {
+    if (!this.webglError && this.phase === 'garage' && this.scene) {
       this.updateSeasonAndWeather(0, true);
       this.applyDayNightCycle(this.timeHours24);
     }
@@ -3246,7 +3496,7 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     this.seasonPreference = pref;
     const nextSeason = this.getTargetSeasonAt(this.playerDistance);
     this.currentSeasonId = nextSeason;
-    if (this.phase === 'garage') {
+    if (!this.webglError && this.phase === 'garage' && this.scene) {
       this.updateSeasonAndWeather(0, true);
       this.applyDayNightCycle(this.timeHours24);
     }
@@ -3311,7 +3561,7 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     }
     this.zoneDistOffset = offset;
     this.currentZoneId = zoneId;
-    if (this.phase === 'garage') {
+    if (!this.webglError && this.phase === 'garage' && this.scene) {
       this.resetWorldObjects();
     }
     this.emitHudSnapshot();
@@ -3319,7 +3569,7 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
 
   public setPreferredTimeOfDay(hours24: number): void {
     this.preferredTimeOfDay = hours24;
-    if (hours24 >= 0 && this.phase === 'garage') {
+    if (!this.webglError && hours24 >= 0 && this.phase === 'garage' && this.scene) {
       this.timeHours24 = hours24;
       this.applyDayNightCycle(this.timeHours24);
     }
@@ -3332,6 +3582,7 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
   }
 
   public setGraphicsQuality(quality: 'low' | 'medium' | 'high'): void {
+    this.graphicsQuality = quality;
     if (this.isSoftwareGl || !this.renderer) return;
     if (quality === 'low') {
       this.renderer.shadowMap.enabled = false;
@@ -3339,12 +3590,13 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     } else if (quality === 'medium') {
       this.renderer.shadowMap.enabled = this.shadowsEnabled;
       if (this.sunLight) this.sunLight.shadow.mapSize.set(1024, 1024);
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
     } else {
       this.renderer.shadowMap.enabled = this.shadowsEnabled;
-      if (this.sunLight) this.sunLight.shadow.mapSize.set(2048, 2048);
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      if (this.sunLight) this.sunLight.shadow.mapSize.set(1024, 1024);
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     }
+    this.handleResize();
   }
 
   private updateSeasonAndWeather(dt: number, instant = false): void {
@@ -3450,9 +3702,9 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
         this.lightningBolt.geometry.dispose();
         this.lightningBolt.geometry = createLightningBoltGeometry();
         this.lightningBolt.position.set(
-          this.playerLaneX + (Math.random() - 0.5) * 90,
-          0,
-          -95 - Math.random() * 85
+          _pSample.x + (Math.random() - 0.5) * 140,
+          _pSample.y,
+          _pSample.z + (Math.random() - 0.5) * 140
         );
         this.lightningBolt.visible = true;
         if (this.phase === 'racing') {
@@ -3464,7 +3716,7 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     }
     this.skyUniforms.uLightningFlash.value = this.lightningFlash;
 
-    // Modulate asphalt surface specularity for wet tarmac vs dry road (paired with asphaltRoughness map)
+    // Modulate circuit & highway asphalt specularity for wet tarmac vs dry road
     const zoneBaseRough: Record<RoadZoneId, number> = {
       national_highway: 0.94,
       state_highway: 0.96,
@@ -3473,17 +3725,17 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     };
     (Object.keys(this.roadMaterials) as RoadZoneId[]).forEach((zId) => {
       const mat = this.roadMaterials[zId];
-      mat.roughness = THREE.MathUtils.clamp(zoneBaseRough[zId] - this.curWetRoad * 0.62, 0.22, 1.0);
-      mat.metalness = 0.03 + this.curWetRoad * 0.26;
-      mat.clearcoat = THREE.MathUtils.clamp(this.curWetRoad * 0.78, 0, 0.82);
-      mat.clearcoatRoughness = THREE.MathUtils.clamp(0.3 - this.curWetRoad * 0.19, 0.09, 0.32);
-      mat.envMapIntensity = 0.85 + this.curWetRoad * 0.75;
+      mat.roughness = THREE.MathUtils.clamp(zoneBaseRough[zId] - this.curWetRoad * 0.45, 0.42, 1.0);
+      mat.metalness = this.curWetRoad * 0.14;
+      mat.clearcoat = THREE.MathUtils.clamp(this.curWetRoad * 0.48, 0, 0.5);
+      mat.clearcoatRoughness = THREE.MathUtils.clamp(0.32 - this.curWetRoad * 0.14, 0.16, 0.34);
+      mat.envMapIntensity = 0.08 + this.curWetRoad * 0.35;
     });
 
     const indoorsShowroom = this.phase === 'garage' && this.showroomOpen;
     const fwdSpeed = this.phase === 'racing' ? this.playerSpeedMs : 0;
 
-    // 1. Rain Streaks
+    // 1. Rain Streaks (vehicle-local space; positioned at player vehicle)
     if (!indoorsShowroom && this.curRain > 0.04) {
       this.rainLines.visible = true;
       (this.rainLines.material as THREE.LineBasicMaterial).opacity = Math.min(0.55, this.curRain * 0.44);
@@ -3498,7 +3750,7 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
         this.rainPositions[idx + 2] += driftZ;
 
         if (this.rainPositions[idx + 1] < 0) {
-          this.rainPositions[idx] = this.playerLaneX + (Math.random() - 0.5) * 32;
+          this.rainPositions[idx] = (Math.random() - 0.5) * 32;
           this.rainPositions[idx + 1] = 14 + Math.random() * 4;
           this.rainPositions[idx + 2] = -Math.random() * 42;
         }
@@ -3518,7 +3770,7 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
       this.rainLines.visible = false;
     }
 
-    // 2. Summer Heat Particles (strictly outside central riding lane so visibility is never blocked)
+    // 2. Summer Heat Particles (strictly outside central riding lane)
     if (!indoorsShowroom && this.curDust > 0.04) {
       this.dustPoints.visible = true;
       this.dustMat.uniforms.uOpacity.value = Math.min(0.32, this.curDust * 0.34);
@@ -3529,9 +3781,9 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
         const idx = i * 3;
         this.dustPositions[idx] += dWindX;
         this.dustPositions[idx + 2] += dDriftZ;
-        if (this.dustPositions[idx + 2] > 3 || Math.abs(this.dustPositions[idx] - this.playerLaneX) > 22) {
+        if (this.dustPositions[idx + 2] > 3 || Math.abs(this.dustPositions[idx]) > 22) {
           const side = i % 2 === 0 ? -1 : 1;
-          this.dustPositions[idx] = this.playerLaneX + side * (4.4 + Math.random() * 14);
+          this.dustPositions[idx] = side * (4.4 + Math.random() * 14);
           this.dustPositions[idx + 1] = 0.35 + Math.random() * 4.5;
           this.dustPositions[idx + 2] = -Math.random() * 44;
         }
@@ -3541,7 +3793,7 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
       this.dustPoints.visible = false;
     }
 
-    // 3. Himalayan Snowfall Flakes
+    // 3. Snowfall Flakes
     if (!indoorsShowroom && this.curSnow > 0.04) {
       this.snowPoints.visible = true;
       (this.snowPoints.material as THREE.PointsMaterial).opacity = Math.min(0.88, this.curSnow * 0.88);
@@ -3553,7 +3805,7 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
         this.snowPositions[idx + 1] -= (2.8 + (i % 3) * 0.45) * dt;
         this.snowPositions[idx + 2] += (2.5 + fwdSpeed * 0.65) * dt;
         if (this.snowPositions[idx + 1] < 0 || this.snowPositions[idx + 2] > 3) {
-          this.snowPositions[idx] = this.playerLaneX + (Math.random() - 0.5) * 34;
+          this.snowPositions[idx] = (Math.random() - 0.5) * 34;
           this.snowPositions[idx + 1] = 13 + Math.random() * 4;
           this.snowPositions[idx + 2] = -Math.random() * 46;
         }
@@ -3563,7 +3815,7 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
       this.snowPoints.visible = false;
     }
 
-    // 4. Autumn Chinar Leaves
+    // 4. Autumn Leaves
     if (!indoorsShowroom && this.curLeaves > 0.04) {
       this.leafPoints.visible = true;
       (this.leafPoints.material as THREE.PointsMaterial).opacity = Math.min(0.92, this.curLeaves * 0.92);
@@ -3575,7 +3827,7 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
         this.leafPositions[idx + 1] -= (2.1 + (i % 4) * 0.35) * dt;
         this.leafPositions[idx + 2] += (3.0 + fwdSpeed * 0.62) * dt;
         if (this.leafPositions[idx + 1] < 0 || this.leafPositions[idx + 2] > 3) {
-          this.leafPositions[idx] = this.playerLaneX + (Math.random() - 0.5) * 32;
+          this.leafPositions[idx] = (Math.random() - 0.5) * 32;
           this.leafPositions[idx + 1] = 11 + Math.random() * 4;
           this.leafPositions[idx + 2] = -Math.random() * 44;
         }
@@ -3585,7 +3837,7 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
       this.leafPoints.visible = false;
     }
 
-    // 5. Indian Sakura Pink Blossom Petals
+    // 5. Sakura Petals
     if (!indoorsShowroom && this.curSakura > 0.04) {
       this.sakuraPoints.visible = true;
       (this.sakuraPoints.material as THREE.PointsMaterial).opacity = Math.min(0.94, this.curSakura * 0.94);
@@ -3597,7 +3849,7 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
         this.sakuraPositions[idx + 1] -= (1.55 + (i % 3) * 0.25) * dt;
         this.sakuraPositions[idx + 2] += (2.8 + fwdSpeed * 0.6) * dt;
         if (this.sakuraPositions[idx + 1] < 0 || this.sakuraPositions[idx + 2] > 3) {
-          this.sakuraPositions[idx] = this.playerLaneX + (Math.random() - 0.5) * 32;
+          this.sakuraPositions[idx] = (Math.random() - 0.5) * 32;
           this.sakuraPositions[idx + 1] = 11 + Math.random() * 4;
           this.sakuraPositions[idx + 2] = -Math.random() * 44;
         }
@@ -3607,29 +3859,28 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
       this.sakuraPoints.visible = false;
     }
 
-    // 6. Twisting Cyclone Storm Funnel + Spiraling Debris + Fast Highway Air Gust Streaks
+    // 6. Twisting Cyclone Storm Funnel + Fast Wind Gust Streaks
     if (!indoorsShowroom && this.curCyclone > 0.06) {
       this.cycloneGroup.visible = true;
       const tSec = this.skyUniforms.uTime.value;
       this.cycloneFunnelUniforms.uTime.value = tSec;
       this.cycloneFunnelUniforms.uIntensity.value = this.curCyclone;
       this.cycloneGroup.position.set(
-        -56 + Math.sin(tSec * 0.32) * 16,
-        -3,
-        -170
+        220 + Math.sin(tSec * 0.32) * 18,
+        -2,
+        -120
       );
       this.cycloneGroup.scale.setScalar(0.65 + this.curCyclone * 0.52);
 
-      // Spiral debris & storm clouds rapidly ascending the funnel cone
       const vCount = this.cycloneVortexPositions.length / 3;
       const vSpin = dt * (3.8 + this.curCyclone * 2.2);
       const cs = Math.cos(vSpin);
       const sn = Math.sin(vSpin);
       for (let i = 0; i < vCount; i++) {
         const idx = i * 3;
-        let vx = this.cycloneVortexPositions[idx];
+        const vx = this.cycloneVortexPositions[idx];
         let vy = this.cycloneVortexPositions[idx + 1];
-        let vz = this.cycloneVortexPositions[idx + 2];
+        const vz = this.cycloneVortexPositions[idx + 2];
         const nx = vx * cs - vz * sn;
         const nz = vx * sn + vz * cs;
         vy += (6.5 + (i % 5) * 1.4) * dt;
@@ -3649,7 +3900,6 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
       }
       (this.cycloneVortexPoints.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
 
-      // Fast horizontal wind gusts whipping across the road near the player
       this.cycloneAirLines.visible = true;
       (this.cycloneAirLines.material as THREE.LineBasicMaterial).opacity = Math.min(
         0.58,
@@ -3663,8 +3913,8 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
         let wx = this.cycloneAirPositions[idx] + windX * dt;
         let wy = this.cycloneAirPositions[idx + 1] + Math.sin(tSec * 5 + i) * 1.6 * dt;
         let wz = this.cycloneAirPositions[idx + 2] + gustZ;
-        if (Math.abs(wx - this.playerLaneX) > 24 || wz > 4 || wy < 0.1 || wy > 11) {
-          wx = this.playerLaneX + (windX > 0 ? -22 : 22) + (Math.random() - 0.5) * 10;
+        if (Math.abs(wx) > 24 || wz > 4 || wy < 0.1 || wy > 11) {
+          wx = (windX > 0 ? -22 : 22) + (Math.random() - 0.5) * 10;
           wy = 0.25 + Math.random() * 8.5;
           wz = -Math.random() * 52;
         }
@@ -3690,33 +3940,71 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
   }
 
   public startRace(): void {
+    if (this.webglError || !this.camera || !this.circuitTrack) return;
     this.audio.unlock();
     const spec = this.getEffectiveBikeSpec(this.selectedBike);
     const isCar = spec.category === 'car';
 
     // Capture Launch Hub orbit camera for smooth ~1.15s swoop into driving perspective
     this.launchStartPos.copy(this.camera.position);
-    this.launchStartTarget.set(0, isCar ? 0.88 : 0.62, 0);
+    this.launchStartTarget.set(-2.2, isCar ? 0.88 : 0.62, 0);
     this.launchCamBlend = 1.0;
 
     this.showroomOpen = false;
-    this.setHighwaySceneryVisible(true);
+    this.setHighwaySceneryVisible(false);
+    if (this.circuitGroup) this.circuitGroup.visible = true;
     this.phase = 'racing';
-    this.playerDistance = 0;
-    this.playerLaneX = -3.4;
-    // Standstill 0 km/h launch as requested
+    this.physicsAccum = 0;
+    this.playerDistance = 2;
+    this.playerLaneX = -2.2;
+    this.playerLatVel = 0;
+    this.playerYawOffset = 0;
+    this.playerPitch = 0;
     this.playerSpeedMs = 0;
+    this.engineTorqueSmooth = 0;
     this.playerLean = 0;
     this.steerSmooth = 0;
     this.riderTuck = 0;
     this.currentGear = 1;
-    this.currentRpmRatio = 0.1;
+    this.currentRpmRatio = 0.14;
     this.suspensionY = 0;
     this.suspensionVelY = 0;
     this.health = spec.maxHealth;
     this.boostCharge = 35;
     this.isBoosting = false;
     this.isDrafting = false;
+    this.draftStrength = 0;
+    this.tireTempC = 72;
+    this.tireSlipRatio = 0;
+    this.brakeTempRatio = 0;
+    this.throttleLoadSmooth = 0;
+    this.isBrakingNow = false;
+    this.isOnCurbNow = false;
+    this.countdownTimer = 2.6;
+    this.lastCountdownBeep = 3;
+    this.goBannerTimer = 0;
+    this.crowdEnergy = 0.52;
+    this.crowdTime = 0;
+    this.lap = 1;
+    this.totalLaps = this.gameMode === 'stage' ? 3 : 0;
+    this.lapTimeSec = 0;
+    this.bestLapTimeSec = null;
+    this.lastLapTimeSec = null;
+    this.sectorIndex = 1;
+    this.sectorTimesSec = [null, null, null];
+    this.bestSectorTimesSec = [null, null, null];
+    this.lapDeltaSec = null;
+    this.curLapLut.fill(0);
+    this.bestLapLut.fill(0);
+    this.camPitchSpring = 0;
+    this.camPitchSpringVel = 0;
+    this.camRollSpring = 0;
+    this.camRollSpringVel = 0;
+    this.camLatLag = 0;
+    this.camLatLagVel = 0;
+    this.camWorldX = this.camera.position.x;
+    this.camWorldY = this.camera.position.y;
+    this.camWorldZ = this.camera.position.z;
     this.score = 0;
     this.comboCount = 1;
     this.comboTimer = 0;
@@ -3728,7 +4016,9 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     this.nextEndlessCheckpoint = 1500;
     this.timeRemainingSec = TIME_ATTACK_DURATION_SEC;
     this.targetDistanceMeters =
-      this.gameMode === 'stage' ? getStageTargetMeters(this.careerStage) : 0;
+      this.gameMode === 'stage'
+        ? Math.round(this.circuitTrack.trackLength * this.totalLaps)
+        : 0;
     this.lastRunOutcome = null;
     this.collisionGrace = 0;
     this.lastDividerScrape = 0;
@@ -3740,7 +4030,6 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     this.highBeamCooldown = 0;
     this.highBeamActiveTimer = 0;
 
-    // Use selected Time of Day or randomize across Indian daylight/night parts
     this.timeHours24 =
       this.preferredTimeOfDay >= 0 ? this.preferredTimeOfDay : this.pickRandomStartHour();
     const startDay = this.getDayTimeInfo();
@@ -3754,6 +4043,7 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     this.showroomSpot.castShadow = false;
     this.trainActiveSpanStart = -99999;
     this.shipActiveSpanStart = -99999;
+    if (this.activePlayerRig.rotorMat) this.activePlayerRig.rotorMat.emissiveIntensity = 0;
 
     this.currentSeasonId = this.getTargetSeasonAt(0);
     this.updateSeasonAndWeather(0, true);
@@ -3761,42 +4051,49 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     const stageSpeedScale =
       this.gameMode === 'stage' ? 1 + Math.min(0.18, (this.careerStage - 1) * 0.025) : 1.0;
 
-    // Spawn AI rivals matching player vehicle class with pack pace tuned relative to player's vehicle top speed
-    const rivalPaceFactors = [1.0, 0.95, 0.9, 0.85, 0.8];
+    // Line up 5 AI rivals on staggered P1-P5 GP grid boxes ahead of player (P6 at -2.2, s=2)
+    const rivalPaceFactors = [1.0, 0.96, 0.92, 0.88, 0.84];
+    const gridDistances = [32, 26, 20, 14, 8];
+    const gridLanes = [2.2, -2.2, 2.2, -2.2, 2.2];
     this.rivals.forEach((r, idx) => {
-      const tpl = RIVAL_TEMPLATES[idx];
       r.rig = isCar ? r.carRig : r.bikeRig;
       r.bikeRig.root.visible = !isCar;
       r.carRig.root.visible = isCar;
+      if (r.rig.rotorMat) r.rig.rotorMat.emissiveIntensity = 0;
       r.lastRankDrawn = -1;
       const baseCompetitiveKmh = spec.topSpeedKmh * (rivalPaceFactors[idx] ?? 0.88);
       r.cruiseKmh = baseCompetitiveKmh * stageSpeedScale;
-      r.distance = tpl.spawnOffsetMeters + (isCar ? idx * 2.5 : 0);
-      r.laneX = isCar ? -7.0 + (idx % 3) * 2.4 : -6.8 + (idx % 3) * 2.2;
+      r.distance = gridDistances[idx] ?? (32 - idx * 6);
+      r.laneX = gridLanes[idx] ?? (idx % 2 === 0 ? 2.2 : -2.2);
       r.targetLaneX = r.laneX;
-      r.speedMs = (r.cruiseKmh * 0.48) / 3.6;
+      r.speedMs = 0;
       r.leanAngle = 0;
+      r.aiLineBias = ((idx % 3) - 1) * 0.95;
+      r.overtakeSide = 0;
+      r.overtakeTimer = 0;
+      r.draftBoost = 0;
       r.rig.riderGroup.visible = true;
+      this.prevRivalRelS[idx] = this.circuitTrack.wrapDeltaS(this.playerDistance, r.distance);
     });
+
+    this.circuitTrack.setStartLights(1, false);
+    this.audio.playCountdownTone(false);
+    this.audio.playCrowdCheerBurst('countdown', 0.55);
 
     this.resetWorldObjects();
     this.zoneAlert = null;
     this.zoneAlertTimer = 0;
-    const startSeasonSpec = SEASON_SPECS[this.currentSeasonId];
-    const phenLabel =
-      this.currentPhenomenon !== 'clear' ? ` · ${PHENOMENON_SPECS[this.currentPhenomenon].name}` : '';
-    const modeHeadline =
-      this.gameMode === 'stage'
-        ? `Stage ${this.careerStage} · ${(this.targetDistanceMeters / 1000).toFixed(2)} km`
-        : GAME_MODE_META[this.gameMode].name;
-    const startState = this.getStateAt(0);
     this.pushGtaBanner(
-      `${startState.name.toUpperCase()}`,
-      `${modeHeadline} · ${startState.highway} · ${startState.majorPlace}`,
+      this.circuitTrack.trackConfig.name.toUpperCase(),
+      this.gameMode === 'stage'
+        ? `${this.totalLaps}-Lap GP · ${(this.circuitTrack.trackLength / 1000).toFixed(2)} km Circuit`
+        : this.gameMode === 'time_attack'
+        ? 'Time Trial · Qualifying Lap'
+        : 'Track Day · Open Hotlaps',
       true
     );
     this.applyDayNightCycle(this.timeHours24);
-    this.textures.updateCockpitDash(0, 1, 0.1, false, startDay.isNightMode, spec.topSpeedKmh);
+    this.textures.updateCockpitDash(0, 1, 0.14, false, startDay.isNightMode, spec.topSpeedKmh);
     this.emitHudSnapshot();
   }
 
@@ -3811,16 +4108,19 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
   }
 
   public returnToGarage(): void {
+    if (this.webglError || !this.activePlayerRig || !this.circuitTrack) return;
     this.phase = 'garage';
     this.launchCamBlend = 0;
     this.playerDistance = 0;
     this.playerLaneX = 0;
     this.playerSpeedMs = 0;
     this.playerLean = 0;
+    this.brakeTempRatio = 0;
+    if (this.activePlayerRig?.rotorMat) this.activePlayerRig.rotorMat.emissiveIntensity = 0;
     this.timeHours24 = this.pickRandomStartHour();
     this.gtaBanner = null;
     this.gtaBannerTimer = 0;
-    this.garagePlinth.visible = true;
+    this.garagePlinth.visible = this.showroomOpen;
     this.showroomBayGroup.visible = this.showroomOpen;
     this.showroomSpot.intensity = this.showroomOpen ? 72 : 0;
     this.showroomSpot.castShadow = !this.isSoftwareGl && this.showroomOpen;
@@ -3833,13 +4133,15 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     this.planeModel.root.visible = false;
     this.shipModel.root.visible = false;
     this.audio.stopEngineImmediate();
+    this.audio.updateCrowdAndCurb(false, 0, false, 0);
     this.activePlayerRig.riderGroup.visible = true;
-    this.activePlayerRig.root.position.set(0, 0.32, 0);
+    this.activePlayerRig.root.position.set(this.showroomOpen ? 0 : -2.2, this.showroomOpen ? 0.32 : 0.02, 0);
     this.activePlayerRig.root.rotation.set(0, 0, 0);
     this.activePlayerRig.leanGroup.rotation.set(0, 0, 0);
     this.activePlayerRig.steerGroup.rotation.set(0, 0, 0);
     this.resetWorldObjects();
-    this.setHighwaySceneryVisible(!this.showroomOpen);
+    this.setHighwaySceneryVisible(false);
+    if (this.circuitGroup) this.circuitGroup.visible = !this.showroomOpen;
     this.currentSeasonId = this.getTargetSeasonAt(0);
     this.updateSeasonAndWeather(0, true);
     this.applyDayNightCycle(this.timeHours24);
@@ -3850,6 +4152,7 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     if (this.phase === 'racing') {
       this.phase = 'paused';
       this.audio.stopEngineImmediate();
+      this.audio.updateCrowdAndCurb(false, 0, false, 0);
       this.emitHudSnapshot();
     } else if (this.phase === 'paused') {
       this.phase = 'racing';
@@ -4119,6 +4422,12 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+    if (this.composer) {
+      this.composer.setSize(w, h);
+      if (this.bloomPass) {
+        this.bloomPass.resolution.set(Math.max(1, Math.floor(w * 0.5)), Math.max(1, Math.floor(h * 0.5)));
+      }
+    }
   };
 
   private startLoop(): void {
@@ -4151,7 +4460,11 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
 
       this.step(dt);
       if (this.renderer && this.scene && this.camera) {
-        this.renderer.render(this.scene, this.camera);
+        if (!this.isSoftwareGl && this.composer && this.graphicsQuality !== 'low') {
+          this.composer.render();
+        } else {
+          this.renderer.render(this.scene, this.camera);
+        }
       }
 
       if (this.isSoftwareGl) {
@@ -4166,6 +4479,456 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     } else {
       this.frameId = requestAnimationFrame(tick);
     }
+  }
+
+  private fixedStep(dt: number, spec: BikeSpec & { brakeMultBonus: number }): void {
+    // 1. Sample current track frame & lookahead corner
+    this.circuitTrack.sampleAt(this.playerDistance, _pSample);
+    this.circuitTrack.sampleAt(this.playerDistance + 55, _pLookSample);
+
+    const throttle =
+      this.keys.has('KeyW') || this.keys.has('ArrowUp') || this.touchInput.throttle;
+    const brake =
+      this.keys.has('KeyS') || this.keys.has('ArrowDown') || this.touchInput.brake;
+    const steerLeft =
+      this.keys.has('KeyA') || this.keys.has('ArrowLeft') || this.touchInput.left;
+    const steerRight =
+      this.keys.has('KeyD') || this.keys.has('ArrowRight') || this.touchInput.right;
+    const wantBoost =
+      this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchInput.boost;
+
+    this.isBrakingNow = brake;
+    const driveCmd = throttle || this.isBoosting ? 1 : 0;
+    this.throttleLoadSmooth = THREE.MathUtils.damp(this.throttleLoadSmooth, driveCmd, 12, dt);
+
+    // Starting lights countdown hold on grid
+    if (this.countdownTimer > 0) {
+      this.countdownTimer = Math.max(0, this.countdownTimer - dt);
+      const secBucket = Math.ceil(this.countdownTimer);
+      if (secBucket !== this.lastCountdownBeep && secBucket > 0) {
+        this.lastCountdownBeep = secBucket;
+        const litPods = secBucket === 3 ? 2 : secBucket === 2 ? 4 : 5;
+        this.circuitTrack.setStartLights(litPods, false);
+        this.audio.playCountdownTone(false);
+        this.crowdEnergy = Math.max(this.crowdEnergy, 0.65);
+      }
+      if (this.countdownTimer <= 0) {
+        this.goBannerTimer = 1.1;
+        this.circuitTrack.setStartLights(0, true);
+        this.audio.playCountdownTone(true);
+        this.audio.playCrowdCheerBurst('countdown', 1.0);
+        this.crowdEnergy = 0.96;
+      }
+      const revTarget = throttle ? 0.86 : 0.16;
+      this.currentRpmRatio = THREE.MathUtils.damp(this.currentRpmRatio, revTarget, 10, dt);
+      this.engineTorqueSmooth = THREE.MathUtils.damp(this.engineTorqueSmooth, throttle ? 0.55 : 0, 6, dt);
+      this.isOnCurbNow = false;
+      this.playerSpeedMs = 0;
+      this.playerLatVel = 0;
+      this.playerYawOffset = 0;
+      return;
+    }
+
+    if (wantBoost && this.boostCharge > 4 && !brake && this.playerSpeedMs > 5) {
+      this.isBoosting = true;
+      this.boostCharge = Math.max(0, this.boostCharge - dt * 24);
+    } else {
+      this.isBoosting = false;
+    }
+
+    // 2. Dynamic Rubber Groove, Tire Thermal Window & Slip Ratio
+    const grooveDist = Math.abs(this.playerLaneX - _pSample.idealLineX);
+    const onGroove = Math.max(0, 1 - grooveDist / 2.35);
+    const offRoad = Math.abs(this.playerLaneX) > this.circuitTrack.roadHalfWidth + 0.35;
+    const onCurb =
+      (_pSample.curbLeft > 0.35 && this.playerLaneX < -this.circuitTrack.roadHalfWidth + 0.95) ||
+      (_pSample.curbRight > 0.35 && this.playerLaneX > this.circuitTrack.roadHalfWidth - 0.95);
+    this.isOnCurbNow = onCurb && this.playerSpeedMs > 10;
+
+    const weatherGrip = Math.max(0.62, this.curGripMult * (1 - this.curWetRoad * 0.16));
+    const tempDelta =
+      this.tireTempC < 74
+        ? (74 - this.tireTempC) * 0.0028
+        : this.tireTempC > 106
+        ? (this.tireTempC - 106) * 0.0038
+        : 0;
+    const tempGrip = Math.max(0.84, 1.0 - tempDelta);
+    const surfaceGrip = offRoad ? 0.68 : 1.0 + onGroove * 0.12 - (onCurb ? 0.06 : 0);
+    const effectiveGrip = THREE.MathUtils.clamp(weatherGrip * tempGrip * surfaceGrip, 0.54, 1.18);
+    const effectiveBrake = Math.max(0.62, this.curBrakeMult * spec.brakeMultBonus * (1 - this.curWetRoad * 0.12));
+
+    // Slipstream drafting behind nearby rivals
+    let maxDraft = 0;
+    for (let i = 0; i < this.rivals.length; i++) {
+      const r = this.rivals[i];
+      const dAhead = this.circuitTrack.wrapDeltaS(this.playerDistance, r.distance);
+      if (dAhead > 3.2 && dAhead < 42 && r.speedMs > 12) {
+        const latGap = Math.abs(r.laneX - this.playerLaneX);
+        if (latGap < 2.25) {
+          const distFactor = 1 - Math.abs(dAhead - 16) / 28;
+          const latFactor = 1 - latGap / 2.25;
+          const s = THREE.MathUtils.clamp(distFactor * latFactor * 1.15, 0, 1);
+          if (s > maxDraft) maxDraft = s;
+        }
+      }
+    }
+    this.draftStrength = THREE.MathUtils.damp(this.draftStrength, maxDraft, 6, dt);
+    this.isDrafting = this.draftStrength > 0.18;
+    if (this.isDrafting) {
+      this.boostCharge = Math.min(100, this.boostCharge + 8.5 * this.draftStrength * dt);
+      this.score += 24 * this.draftStrength * dt;
+    }
+
+    // 3. Longitudinal Inertia, Gradual Torque Spool, Engine Braking & Front Dive / Rear Squat
+    const normalTopMs = spec.topSpeedKmh / 3.6;
+    const draftBonus = 1 + this.draftStrength * 0.055;
+    const targetTopMs = ((this.isBoosting ? spec.boostSpeedKmh : spec.topSpeedKmh) / 3.6) * draftBonus;
+
+    const targetTorque = brake ? 0 : throttle || this.isBoosting ? 1 : 0;
+    const torqueRate = targetTorque > this.engineTorqueSmooth ? 4.8 : 7.5;
+    this.engineTorqueSmooth = THREE.MathUtils.damp(this.engineTorqueSmooth, targetTorque, torqueRate, dt);
+
+    if (brake) {
+      this.playerSpeedMs = Math.max(0, this.playerSpeedMs - 29 * effectiveBrake * dt);
+      if (this.playerSpeedMs < 0.2) this.playerSpeedMs = 0;
+      if (this.playerSpeedMs > 8) {
+        this.brakeTempRatio = Math.min(
+          1,
+          this.brakeTempRatio + (this.playerSpeedMs / 52) * 1.05 * dt
+        );
+      }
+    } else {
+      this.brakeTempRatio = THREE.MathUtils.damp(
+        this.brakeTempRatio,
+        0,
+        0.55 + this.playerSpeedMs * 0.025,
+        dt
+      );
+      if (throttle || this.isBoosting) {
+        const speedFrac = THREE.MathUtils.clamp(this.playerSpeedMs / normalTopMs, 0, 1.15);
+        const baseAccel = (normalTopMs / 11.4) / 0.58;
+        const gearCurve = Math.max(0.24, 1.05 - 0.74 * Math.pow(speedFrac, 1.12));
+        const boostBonus = (this.isBoosting ? 1.56 : 1.0) * (1 + onGroove * 0.04 + this.draftStrength * 0.08);
+        const accelMs2 =
+          baseAccel *
+          gearCurve *
+          spec.accelProfile *
+          boostBonus *
+          (0.32 + 0.68 * this.engineTorqueSmooth) *
+          (offRoad ? 0.65 : 1.0);
+        if (this.playerSpeedMs < targetTopMs) {
+          this.playerSpeedMs = Math.min(targetTopMs, this.playerSpeedMs + accelMs2 * dt);
+        } else {
+          this.playerSpeedMs = THREE.MathUtils.damp(this.playerSpeedMs, targetTopMs, 2.2, dt);
+        }
+      } else {
+        // Real engine braking on throttle lift + aerodynamic & off-road rolling drag
+        const engineBrakeDrag = 0.52 + (1 - this.currentGear / Math.max(1, spec.gears)) * 0.72;
+        const dragRate = this.playerSpeedMs < 5.5 ? 1.35 : (offRoad ? 1.95 : engineBrakeDrag);
+        this.playerSpeedMs = THREE.MathUtils.damp(this.playerSpeedMs, 0, dragRate, dt);
+        if (this.playerSpeedMs < 0.18) this.playerSpeedMs = 0;
+      }
+    }
+
+    // Track elevation grade pull
+    if (this.playerSpeedMs > 0.5) {
+      this.playerSpeedMs = Math.max(0, this.playerSpeedMs - _pSample.ty * 9.81 * dt);
+      if (this.playerSpeedMs < 0.15) this.playerSpeedMs = 0;
+    }
+
+    const speedKmh = this.playerSpeedMs * 3.6;
+    if (speedKmh > this.peakSpeedKmh) this.peakSpeedKmh = speedKmh;
+    if (speedKmh >= 95) {
+      this.score += (speedKmh / 42) * this.comboCount * dt * 8;
+    }
+
+    // Chassis pitch inertia: front fork dive on braking, rear squat on hard launch/boost
+    const isCar = spec.category === 'car';
+    const hardBraking = brake && this.playerSpeedMs > 4;
+    const hardLaunch = (throttle || this.isBoosting) && this.playerSpeedMs < normalTopMs * 0.52 && this.engineTorqueSmooth > 0.35;
+    const targetPitch = hardBraking
+      ? (isCar ? -0.036 : -0.072)
+      : this.isBoosting
+      ? (isCar ? 0.024 : 0.048)
+      : hardLaunch
+      ? (isCar ? 0.018 : 0.038)
+      : 0;
+    this.playerPitch = THREE.MathUtils.damp(this.playerPitch, targetPitch, 9.5, dt);
+
+    // Gear & RPM
+    const gearProgress = THREE.MathUtils.clamp(this.playerSpeedMs / normalTopMs, 0, 0.999);
+    const exactGearPos = gearProgress * spec.gears;
+    this.currentGear = Math.min(spec.gears, Math.max(1, Math.floor(exactGearPos) + 1));
+    const inGearFrac = exactGearPos - Math.floor(exactGearPos);
+    this.currentRpmRatio = THREE.MathUtils.clamp(
+      this.playerSpeedMs < 0.8 ? 0.14 : 0.34 + inGearFrac * 0.62 + (this.isBoosting ? 0.08 : 0),
+      0.12,
+      1.0
+    );
+
+    // 4. Advance Track Arc-Length & Lap / Sector Telemetry + Delta LUT
+    const trackLen = this.circuitTrack.trackLength;
+    const prevDist = this.playerDistance;
+    this.playerDistance += this.playerSpeedMs * dt;
+    this.lapTimeSec += dt;
+
+    if (this.gameMode === 'time_attack') {
+      this.timeRemainingSec = Math.max(0, this.timeRemainingSec - dt);
+      if (this.timeRemainingSec <= 0) {
+        this.finishRun('time_up');
+        return;
+      }
+    } else if (this.gameMode === 'endless' && this.playerDistance >= this.nextEndlessCheckpoint) {
+      this.health = Math.min(spec.maxHealth, this.health + 15);
+      this.boostCharge = Math.min(100, this.boostCharge + 15);
+      this.score += 500;
+      this.nextEndlessCheckpoint += 1500;
+    }
+
+    this.circuitTrack.sampleAt(this.playerDistance, _pSample);
+    const prevSec = this.sectorIndex;
+    const newSec = _pSample.sector;
+    if (prevSec === 1 && newSec === 2) {
+      const s1 = this.lapTimeSec;
+      this.sectorTimesSec[0] = s1;
+      if (this.bestSectorTimesSec[0] === null || s1 < this.bestSectorTimesSec[0]) {
+        this.bestSectorTimesSec[0] = s1;
+      }
+    } else if (prevSec === 2 && newSec === 3) {
+      const s2 = this.lapTimeSec - (this.sectorTimesSec[0] ?? 0);
+      this.sectorTimesSec[1] = s2;
+      if (this.bestSectorTimesSec[1] === null || s2 < this.bestSectorTimesSec[1]) {
+        this.bestSectorTimesSec[1] = s2;
+      }
+    }
+    this.sectorIndex = newSec;
+
+    const s0 = this.circuitTrack.startLineS;
+    const prevLapIdx = Math.floor((prevDist - s0) / trackLen);
+    const nextLapIdx = Math.floor((this.playerDistance - s0) / trackLen);
+    if (nextLapIdx > prevLapIdx && nextLapIdx >= 1) {
+      const s3 = this.lapTimeSec - ((this.sectorTimesSec[0] ?? 0) + (this.sectorTimesSec[1] ?? 0));
+      this.sectorTimesSec[2] = s3;
+      if (this.bestSectorTimesSec[2] === null || s3 < this.bestSectorTimesSec[2]) {
+        this.bestSectorTimesSec[2] = s3;
+      }
+      this.lastLapTimeSec = this.lapTimeSec;
+      if (this.bestLapTimeSec === null || this.lapTimeSec < this.bestLapTimeSec) {
+        this.bestLapTimeSec = this.lapTimeSec;
+        this.bestLapLut.set(this.curLapLut);
+        this.pushGtaBanner('NEW BEST LAP', `${this.lapTimeSec.toFixed(2)}s`, true);
+      } else {
+        this.pushGtaBanner(`LAP ${this.lap} COMPLETE`, `${this.lapTimeSec.toFixed(2)}s`, true);
+      }
+      this.curLapLut.fill(0);
+      this.lapTimeSec = 0;
+      this.lap += 1;
+      this.health = Math.min(spec.maxHealth, this.health + 10);
+      this.boostCharge = Math.min(100, this.boostCharge + 22);
+      this.score += 650;
+
+      if (this.gameMode === 'stage' && this.lap === this.totalLaps) {
+        this.audio.playCrowdCheerBurst('final_lap', 0.95);
+        this.crowdEnergy = Math.max(this.crowdEnergy, 0.92);
+        this.pushGtaBanner('FINAL LAP', 'Crowd on their feet!', true);
+      }
+
+      if (this.gameMode === 'stage' && this.lap > this.totalLaps) {
+        this.finishRun('victory');
+        return;
+      }
+    }
+
+    const lapS = this.circuitTrack.wrapS(this.playerDistance - s0);
+    const bin = Math.min(LAP_LUT_BINS - 1, Math.floor((lapS / trackLen) * LAP_LUT_BINS));
+    if (this.curLapLut[bin] === 0) {
+      this.curLapLut[bin] = this.lapTimeSec;
+    }
+    if (this.bestLapTimeSec !== null && this.bestLapLut[bin] > 0) {
+      this.lapDeltaSec = this.lapTimeSec - this.bestLapLut[bin];
+    }
+
+    // 5. True Yaw & Lateral Steering, Curve Centripetal Force & Zero Auto-Centering Magnet
+    const steerAxis = (steerRight ? 1 : 0) - (steerLeft ? 1 : 0);
+    this.steerSmooth = THREE.MathUtils.damp(this.steerSmooth, steerAxis, 11 * effectiveGrip, dt);
+
+    if (this.playerSpeedMs > 0.8) {
+      const steerTurnRate =
+        (spec.handling * 0.145) *
+        this.steeringSensitivity *
+        (0.75 + 0.25 * effectiveGrip) *
+        (0.42 + 0.58 * Math.min(1, this.playerSpeedMs / (normalTopMs * 0.55)));
+      if (Math.abs(steerAxis) > 0.01) {
+        this.playerYawOffset += steerAxis * steerTurnRate * dt;
+      } else {
+        // Gentle motorcycle self-aligning caster returns yaw to 0° tangent only — NEVER pulls laneX toward center!
+        this.playerYawOffset = THREE.MathUtils.damp(this.playerYawOffset, 0, 5.2, dt);
+      }
+      this.playerYawOffset = THREE.MathUtils.clamp(this.playerYawOffset, -0.44, 0.44);
+
+      const headingLatVel = this.playerSpeedMs * Math.sin(this.playerYawOffset);
+      // Real cornering centripetal push (kappa > 0 bends right, pushing unsteered bike left/wide) + superelevation bank assist
+      const cornerPushAccel =
+        -_pSample.kappa * (this.playerSpeedMs * this.playerSpeedMs) * 0.36 +
+        Math.sin(_pSample.bankRad) * 9.81 * 0.48;
+      this.playerLatVel += cornerPushAccel * dt;
+      this.playerLatVel = THREE.MathUtils.damp(this.playerLatVel, headingLatVel, 9.5 * effectiveGrip, dt);
+      this.playerLaneX += this.playerLatVel * dt;
+
+      if (this.curWindAdd !== 0) {
+        this.playerLaneX += this.curWindAdd * (speedKmh / 160) * dt;
+      }
+    } else {
+      this.playerYawOffset = THREE.MathUtils.damp(this.playerYawOffset, 0, 6, dt);
+      this.playerLatVel = 0;
+    }
+
+    // Tire Slip Ratio & Thermal Dynamics
+    const latDemand =
+      Math.abs(_pSample.kappa * this.playerSpeedMs * this.playerSpeedMs) +
+      Math.abs(this.steerSmooth) * (spec.handling * 1.15);
+    const maxLatCap = (12.2 + spec.handling * 0.58) * effectiveGrip;
+    const rawSlip =
+      (latDemand / Math.max(1, maxLatCap) - 0.52) / 0.62 +
+      (brake && this.playerSpeedMs > 16 ? 0.26 : 0) +
+      (offRoad && this.playerSpeedMs > 12 ? 0.3 : 0);
+    this.tireSlipRatio = THREE.MathUtils.damp(
+      this.tireSlipRatio,
+      THREE.MathUtils.clamp(rawSlip, 0, 1),
+      14,
+      dt
+    );
+    const targetTempC =
+      52 +
+      Math.min(38, this.playerSpeedMs * 0.52) +
+      this.tireSlipRatio * 44 +
+      (brake ? 8 : 0) -
+      this.curWetRoad * 14;
+    this.tireTempC = THREE.MathUtils.damp(
+      this.tireTempC,
+      THREE.MathUtils.clamp(targetTempC, 36, 134),
+      0.85,
+      dt
+    );
+
+    // Track Barrier Clamp
+    const maxLat = this.circuitTrack.barrierHalfWidth - spec.halfWidth - 0.45;
+    if (Math.abs(this.playerLaneX) > maxLat) {
+      const sign = Math.sign(this.playerLaneX);
+      this.playerLaneX = sign * maxLat;
+      if (Math.sign(this.playerLatVel) === sign) this.playerLatVel = -this.playerLatVel * 0.22;
+      if (Math.sign(this.playerYawOffset) === sign) this.playerYawOffset *= 0.3;
+      this.playerSpeedMs = Math.max(0, this.playerSpeedMs - 18 * dt);
+      this.cameraShake = Math.max(this.cameraShake, 0.22);
+      if (this.lastDividerScrape <= 0 && this.collisionGrace <= 0 && this.playerSpeedMs > 14) {
+        this.lastDividerScrape = 0.7;
+        this.applyCollision(6, 'Circuit Barrier Scrape!');
+      }
+    }
+
+    // Curb rumble & Suspension Spring
+    if (this.isOnCurbNow) {
+      const ripple = Math.sin(_pSample.s * 3.8);
+      if (ripple > 0.74) {
+        this.suspensionVelY = Math.max(this.suspensionVelY, 0.92);
+        this.cameraShake = Math.max(this.cameraShake, 0.09);
+      }
+    }
+    const springK = 140;
+    const dampC = 14;
+    this.suspensionVelY += (-springK * this.suspensionY - dampC * this.suspensionVelY) * dt;
+    this.suspensionY += this.suspensionVelY * dt;
+    if (this.suspensionY < -0.08) {
+      this.suspensionY = -0.08;
+      this.suspensionVelY = Math.max(0, this.suspensionVelY);
+    }
+
+    // Bike Lean Roll coupled to steering velocity, yaw & centripetal load (up to +-32 deg = +-0.5585 rad)
+    const leanAuthority = Math.min(1, this.playerSpeedMs / 8.5);
+    const leanDrive = THREE.MathUtils.clamp(
+      this.steerSmooth * 0.65 + this.playerYawOffset * 1.15 - (_pSample.kappa * this.playerSpeedMs * 0.12),
+      -1,
+      1
+    );
+    const targetLean = -leanDrive * spec.leanMaxRad * leanAuthority;
+    this.playerLean = THREE.MathUtils.damp(this.playerLean, targetLean, 9.5, dt);
+
+    const targetTuck =
+      this.isBoosting ? 1.0 : THREE.MathUtils.clamp((speedKmh - 75) / 85, 0, 0.75);
+    this.riderTuck = THREE.MathUtils.damp(this.riderTuck, targetTuck, 5, dt);
+
+    // 6. Step Rival Physics + Player-vs-Rival Separation/Contact
+    this.stepRivalsPhysics(dt);
+
+    for (let i = 0; i < this.rivals.length; i++) {
+      const r = this.rivals[i];
+      const rSpec = BIKE_SPECS[spec.category === 'car' ? r.carClass : r.bikeClass];
+      const ds = this.circuitTrack.wrapDeltaS(this.playerDistance, r.distance);
+      const minLat = spec.halfWidth + rSpec.halfWidth + 0.12;
+      const minLong = spec.halfLength + rSpec.halfLength + 0.35;
+      const dLat = Math.abs(this.playerLaneX - r.laneX);
+
+      if (Math.abs(ds) < minLong + 1.2 && dLat < minLat + 1.3 && dLat >= minLat && this.playerSpeedMs > r.speedMs + 4 && ds < 0 && ds > -minLong - 0.8) {
+        // Near-miss / overtake combo boost + crowd cheer reaction
+        if (this.comboTimer <= 2.6) {
+          this.overtakes += 1;
+          this.nearMisses += 1;
+          this.comboCount = Math.min(12, this.comboCount + 1);
+          this.comboTimer = 3.2;
+          this.score += 180 * this.comboCount;
+          this.boostCharge = Math.min(100, this.boostCharge + 8);
+          this.lastComboText = `OVERTAKE ×${this.comboCount}`;
+          this.lastComboBannerTimer = 1.6;
+          this.audio.playCrowdCheerBurst('overtake', 0.75);
+          this.crowdEnergy = Math.max(this.crowdEnergy, 0.78);
+        }
+      }
+
+      if (Math.abs(ds) < minLong && dLat < minLat) {
+        const pushDir = this.playerLaneX >= r.laneX ? 1 : -1;
+        this.playerLaneX = THREE.MathUtils.clamp(
+          r.laneX + pushDir * (minLat + 0.06),
+          -maxLat,
+          maxLat
+        );
+        if (this.collisionGrace <= 0 && Math.abs(this.playerSpeedMs - r.speedMs) > 9) {
+          this.applyCollision(10, `Wheel Rub vs ${r.name}`);
+        } else {
+          this.cameraShake = Math.max(this.cameraShake, 0.2);
+          this.playerSpeedMs *= 0.96;
+        }
+      }
+    }
+
+    // 7. Helmet-Cam & Chase-Cam Spring Damping (Pitch, Roll, Lateral Lag)
+    const targetPitchSpring = THREE.MathUtils.clamp(
+      (brake ? -0.056 : (throttle || this.isBoosting ? 0.028 : 0)) - _pSample.ty * 0.06,
+      -0.08,
+      0.08
+    );
+    const kPitch = 92;
+    const cPitch = 14;
+    this.camPitchSpringVel +=
+      (-kPitch * (this.camPitchSpring - targetPitchSpring) - cPitch * this.camPitchSpringVel) * dt;
+    this.camPitchSpring += this.camPitchSpringVel * dt;
+
+    const targetRollSpring =
+      _pSample.bankRad * 0.35 - _pSample.kappa * this.playerSpeedMs * 0.32 + this.playerLean * 0.24;
+    const kRoll = 76;
+    const cRoll = 13;
+    this.camRollSpringVel +=
+      (-kRoll * (this.camRollSpring - targetRollSpring) - cRoll * this.camRollSpringVel) * dt;
+    this.camRollSpring += this.camRollSpringVel * dt;
+
+    const targetLatLag = THREE.MathUtils.clamp(
+      -_pSample.kappa * (this.playerSpeedMs * this.playerSpeedMs) * 0.018 - this.steerSmooth * 0.22,
+      -0.85,
+      0.85
+    );
+    const kLat = 58;
+    const cLat = 12;
+    this.camLatLagVel += (-kLat * (this.camLatLag - targetLatLag) - cLat * this.camLatLagVel) * dt;
+    this.camLatLag += this.camLatLagVel * dt;
   }
 
   private step(dt: number): void {
@@ -4185,9 +4948,15 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     // 1. Advance 24h Day/Night Cycle & Seasonal Weather
     this.timeHours24 = (this.timeHours24 + dt * IN_GAME_HOURS_PER_SECOND) % 24;
     this.updateSeasonAndWeather(dt);
-    this.applyDayNightCycle(this.timeHours24);
 
-    // 2. Timers
+    // 2. Non-physics UI/FX timers & Crowd Atmosphere
+    this.goBannerTimer = Math.max(0, this.goBannerTimer - dt);
+    this.crowdTime += dt;
+    const baseCrowd =
+      this.countdownTimer > 0 ? 0.55 : 0.18 + Math.min(0.28, this.playerSpeedMs / 85);
+    this.crowdEnergy = THREE.MathUtils.damp(this.crowdEnergy, baseCrowd, 0.8, dt);
+    this.circuitTrack.updateCrowd(this.crowdTime, this.crowdEnergy);
+
     this.hornActiveTimer = Math.max(0, this.hornActiveTimer - dt);
     this.highBeamCooldown = Math.max(0, this.highBeamCooldown - dt);
     this.highBeamActiveTimer = Math.max(0, this.highBeamActiveTimer - dt);
@@ -4203,9 +4972,7 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     }
     if (this.lastComboBannerTimer > 0) {
       this.lastComboBannerTimer -= dt;
-      if (this.lastComboBannerTimer <= 0) {
-        this.lastComboText = null;
-      }
+      if (this.lastComboBannerTimer <= 0) this.lastComboText = null;
     }
     if (this.zoneAlertTimer > 0) {
       this.zoneAlertTimer -= dt;
@@ -4220,302 +4987,57 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
       if (this.lastEventTimer <= 0) this.lastEventText = null;
     }
 
-    const biomePre = this.getBiomeAt(this.playerDistance);
-    const biomePhys = BIOME_PHYSICS[biomePre];
-    const effectiveGrip = Math.max(0.54, biomePhys.grip * this.curGripMult);
-    const effectiveBrake = Math.max(0.58, biomePhys.brakeMult * this.curBrakeMult * spec.brakeMultBonus);
-    const effectiveCrosswind = biomePhys.crosswind + this.curWindAdd;
-
-    // 3. Realistic 0-to-Top-Speed 5/6-Gear Curve & Terrain+Season-Aware Braking
-    const throttle =
-      this.keys.has('KeyW') || this.keys.has('ArrowUp') || this.touchInput.throttle;
-    const brake =
-      this.keys.has('KeyS') || this.keys.has('ArrowDown') || this.touchInput.brake;
-    const steerLeft =
-      this.keys.has('KeyA') || this.keys.has('ArrowLeft') || this.touchInput.left;
-    const steerRight =
-      this.keys.has('KeyD') || this.keys.has('ArrowRight') || this.touchInput.right;
-    const wantBoost =
-      this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchInput.boost;
-
-    if (wantBoost && this.boostCharge > 4 && !brake && this.playerSpeedMs > 5) {
-      this.isBoosting = true;
-      this.boostCharge = Math.max(0, this.boostCharge - dt * 24);
-    } else {
-      this.isBoosting = false;
-    }
-
-    const normalTopMs = spec.topSpeedKmh / 3.6;
-    const targetTopMs = (this.isBoosting ? spec.boostSpeedKmh : spec.topSpeedKmh) / 3.6;
-    const minBrakeMs = 0; // Allow braking all the way down to a complete 0 km/h stop
-
-    if (brake) {
-      this.playerSpeedMs = Math.max(
-        minBrakeMs,
-        this.playerSpeedMs - 28 * effectiveBrake * dt
-      );
-      if (this.playerSpeedMs < 0.2) this.playerSpeedMs = 0;
-    } else if (throttle || this.isBoosting) {
-      const speedFrac = THREE.MathUtils.clamp(this.playerSpeedMs / normalTopMs, 0, 1.15);
-      // Calibrated so 0 -> top speed takes ~11-13.5 seconds across 5-6 gears
-      const baseAccel = (normalTopMs / 12.2) / 0.58;
-      const gearCurve = Math.max(0.24, 1.05 - 0.74 * Math.pow(speedFrac, 1.12));
-      const boostBonus = this.isBoosting ? 1.55 : 1.0;
-      const accelMs2 = baseAccel * gearCurve * spec.accelProfile * boostBonus;
-
-      if (this.playerSpeedMs < targetTopMs) {
-        this.playerSpeedMs = Math.min(targetTopMs, this.playerSpeedMs + accelMs2 * dt);
-      } else {
-        this.playerSpeedMs = THREE.MathUtils.damp(this.playerSpeedMs, targetTopMs, 2.2, dt);
-      }
-    } else {
-      // Natural engine braking & rolling resistance all the way down to a complete 0 km/h stop
-      const dragRate = this.playerSpeedMs < 5.5 ? 1.15 : 0.62;
-      this.playerSpeedMs = THREE.MathUtils.damp(this.playerSpeedMs, 0, dragRate, dt);
-      if (this.playerSpeedMs < 0.18) this.playerSpeedMs = 0;
-    }
-
-    // Ghat & valley grade gravity pull (climbs pull speed slightly, descents accelerate)
-    if (this.playerSpeedMs > 0.5) {
-      const gradeY = this.getRoadPitchTangent(this.playerDistance);
-      const gradeMult =
-        biomePre === 'himalayas' || biomePre === 'snow_peaks' || biomePre === 'ladakh_pangong'
-          ? 2.2
-          : 1.45;
-      this.playerSpeedMs = Math.max(
-        minBrakeMs,
-        this.playerSpeedMs - gradeY * 14 * gradeMult * dt
-      );
-      if (this.playerSpeedMs < 0.15) this.playerSpeedMs = 0;
-    }
-
-    const speedKmh = this.playerSpeedMs * 3.6;
-    if (speedKmh > this.peakSpeedKmh) this.peakSpeedKmh = speedKmh;
-    if (speedKmh >= 100) {
-      this.score += (speedKmh / 45) * this.comboCount * dt * 8 + (this.isDrafting ? 18 * dt : 0);
-    } else if (this.isDrafting) {
-      this.score += 18 * dt;
-    }
-
-    // Calculate Gear (1..5 or 1..6) & RPM within gear band
-    const gearProgress = THREE.MathUtils.clamp(this.playerSpeedMs / normalTopMs, 0, 0.999);
-    const exactGearPos = gearProgress * spec.gears;
-    this.currentGear = Math.min(spec.gears, Math.max(1, Math.floor(exactGearPos) + 1));
-    const inGearFrac = exactGearPos - Math.floor(exactGearPos);
-    this.currentRpmRatio = THREE.MathUtils.clamp(
-      this.playerSpeedMs < 0.8 ? 0.14 : 0.34 + inGearFrac * 0.62 + (this.isBoosting ? 0.08 : 0),
-      0.12,
-      1.0
-    );
-
-    const prevDist = this.playerDistance;
-    this.playerDistance += this.playerSpeedMs * dt;
-
-    // Game Mode Progression, Stage Finish & Endless Checkpoints
-    if (this.gameMode === 'stage' && this.playerDistance >= this.targetDistanceMeters) {
-      this.finishRun('victory');
-      return;
-    }
-    if (this.gameMode === 'time_attack') {
-      this.timeRemainingSec = Math.max(0, this.timeRemainingSec - dt);
-      if (this.timeRemainingSec <= 0) {
-        this.finishRun('time_up');
+    // 3. Fixed-Timestep Physics Accumulator (60 Hz, max 6 substeps)
+    this.physicsAccum = Math.min(0.1, this.physicsAccum + dt);
+    let substeps = 0;
+    while (this.physicsAccum >= FIXED_DT && substeps < 6) {
+      this.physicsAccum -= FIXED_DT;
+      substeps++;
+      this.fixedStep(FIXED_DT, spec);
+      if (this.phase !== 'racing') {
+        this.audio.stopEngineImmediate();
+        this.audio.updateCrowdAndCurb(false, 0, false, 0);
         return;
       }
     }
-    if (this.gameMode === 'endless' && this.playerDistance >= this.nextEndlessCheckpoint) {
-      this.health = Math.min(spec.maxHealth, this.health + 15);
-      this.boostCharge = Math.min(100, this.boostCharge + 15);
-      this.score += 500;
-      const kmLabel = (this.nextEndlessCheckpoint / 1000).toFixed(1);
-      this.pushGtaBanner(`CHECKPOINT ${kmLabel} KM`, '+15 HP · +15% Boost · +500 Score', true);
-      this.pushEvent(`Checkpoint ${kmLabel} km (+15 HP)`, 'emerald');
-      this.nextEndlessCheckpoint += 1500;
-    }
 
-    // Zone, Biome & Time-of-Day GTA Banner Transitions
-    const zoneNow = this.getZoneInfoAt(this.playerDistance);
-    const biomeNow = this.getBiomeAt(this.playerDistance);
-    const dayNow = this.getDayTimeInfo();
+    // 4. Sync Day/Night & Texel-Snapped Sun Shadows at Player World Coordinates
+    this.circuitTrack.sampleAt(this.playerDistance, _pSample);
+    this.circuitTrack.sampleAt(this.playerDistance + 42, _pLookSample);
+    this.applyDayNightCycle(this.timeHours24);
 
-    if (zoneNow.zoneId !== this.currentZoneId) {
-      this.currentZoneId = zoneNow.zoneId;
-      this.health = Math.min(spec.maxHealth, this.health + 8);
-      this.pushGtaBanner(
-        ZONE_DEFINITIONS[zoneNow.zoneId].name,
-        `${ZONE_DEFINITIONS[zoneNow.zoneId].shortLabel} · ${BIOME_LABELS[biomeNow]}`,
-        false
-      );
-      this.pushEvent(`${ZONE_DEFINITIONS[zoneNow.zoneId].name} (+8 HP)`, 'emerald');
-    }
-
-    const stateNow = this.getStateAt(this.playerDistance);
-    if (stateNow.id !== this.currentStateId) {
-      this.currentStateId = stateNow.id;
-      this.currentBiomeId = biomeNow;
-      this.enteredStateIds.add(stateNow.id);
-      this.pushGtaBanner(
-        `WELCOME TO ${stateNow.name.toUpperCase()}`,
-        `${stateNow.highway} · ${stateNow.majorPlace}`,
-        true
-      );
-      this.pushEvent(`Entered ${stateNow.name} (${stateNow.capital})`, 'emerald');
-    } else if (biomeNow !== this.currentBiomeId) {
-      this.currentBiomeId = biomeNow;
-    }
-
-    if (dayNow.phaseLabel !== this.lastDayPhaseLabel) {
-      this.lastDayPhaseLabel = dayNow.phaseLabel;
-      this.pushGtaBanner(
-        dayNow.phaseLabel,
-        `${dayNow.formattedTime} · ${BIOME_LABELS[biomeNow]}`,
-        false
-      );
-    }
-
-    // Steering, Curve Lean, Crosswind & Fixed Concrete Divider
-    const prevLaneX = this.playerLaneX;
-    const steerAxis = (steerRight ? 1 : 0) - (steerLeft ? 1 : 0);
-    this.steerSmooth = THREE.MathUtils.damp(this.steerSmooth, steerAxis, 10 * effectiveGrip, dt);
-    const steerSpeed =
-      spec.handling *
-      this.steeringSensitivity *
-      (0.72 + 0.28 * effectiveGrip) *
-      (0.45 + 0.55 * Math.min(1, this.playerSpeedMs / (normalTopMs * 0.65)));
-
-    if (this.playerSpeedMs > 1.5) {
-      this.playerLaneX += steerAxis * steerSpeed * dt;
-      // Gentle centrifugal lean drift on sweeping ghat bends
-      const curvature =
-        (this.getRoadSlopeTangent(this.playerDistance + 2) -
-          this.getRoadSlopeTangent(this.playerDistance - 2)) /
-        4;
-      this.playerLaneX -= curvature * (this.playerSpeedMs * this.playerSpeedMs) * 0.048 * dt;
-      if (effectiveCrosswind !== 0) {
-        this.playerLaneX += effectiveCrosswind * (speedKmh / 150) * dt;
-      }
-    }
-
-    // Fixed Concrete Center Divider Barrier (vehicles & player CANNOT cross through)
-    const playerEdgePad = spec.halfWidth + 0.14;
-    if (zoneNow.hasMedian) {
-      const dividerHalf = 0.28 + spec.halfWidth;
-      if (prevLaneX <= -dividerHalf && this.playerLaneX > -dividerHalf) {
-        this.playerLaneX = -dividerHalf;
-        this.steerSmooth = Math.min(0, this.steerSmooth);
-        this.playerSpeedMs = Math.max(0, this.playerSpeedMs * 0.88);
-        this.cameraShake = Math.max(this.cameraShake, 0.3);
-        if (this.lastDividerScrape <= 0 && this.collisionGrace <= 0) {
-          this.lastDividerScrape = 0.65;
-          this.applyCollision(8, 'Scraped Highway Concrete Divider!');
-        }
-      } else if (prevLaneX >= dividerHalf && this.playerLaneX < dividerHalf) {
-        this.playerLaneX = dividerHalf;
-        this.steerSmooth = Math.max(0, this.steerSmooth);
-        this.playerSpeedMs = Math.max(0, this.playerSpeedMs * 0.88);
-        this.cameraShake = Math.max(this.cameraShake, 0.3);
-        if (this.lastDividerScrape <= 0 && this.collisionGrace <= 0) {
-          this.lastDividerScrape = 0.65;
-          this.applyCollision(8, 'Scraped Highway Concrete Divider!');
-        }
-      } else if (Math.abs(this.playerLaneX) < dividerHalf) {
-        this.playerLaneX = prevLaneX < 0 ? -dividerHalf : dividerHalf;
-      }
-    }
-
-    const maxLat = Math.max(1.2, zoneNow.halfWidth - playerEdgePad);
-    if (Math.abs(this.playerLaneX) > maxLat) {
-      this.playerLaneX = THREE.MathUtils.clamp(this.playerLaneX, -maxLat, maxLat);
-      this.playerSpeedMs = Math.max(0, this.playerSpeedMs - 14 * dt);
-    }
-
-    const leanAuthority = Math.min(1, this.playerSpeedMs / 10);
-    const targetLean = -this.steerSmooth * spec.leanMaxRad * leanAuthority;
-    this.playerLean = THREE.MathUtils.damp(this.playerLean, targetLean, 9.5, dt);
-
-    const targetTuck =
-      this.isBoosting ? 1.0 : THREE.MathUtils.clamp((speedKmh - 75) / 85, 0, 0.75);
-    this.riderTuck = THREE.MathUtils.damp(this.riderTuck, targetTuck, 5, dt);
-
-    // 4. Unpainted Speed Breaker Physics
-    if (zoneNow.zoneId === 'district_road') {
-      const prevInfo = this.getZoneInfoAt(prevDist);
-      if (!prevInfo.isBreakerSpot && zoneNow.isBreakerSpot) {
-        if (speedKmh > 74) {
-          const excess = (speedKmh - 74) / 68;
-          this.suspensionVelY = 4.6 + excess * 3.4;
-          this.cameraShake = Math.max(this.cameraShake, 0.4 + excess * 0.25);
-          this.playerSpeedMs *= 0.82;
-          this.audio.playSpeedBreakerThump();
-          this.pushEvent('Speed Breaker Hit — Slow Under 74 km/h!', 'amber');
-        } else {
-          this.suspensionVelY = 1.4;
-        }
-      }
-    }
-
-    const springK = 140;
-    const dampC = 14;
-    this.suspensionVelY += (-springK * this.suspensionY - dampC * this.suspensionVelY) * dt;
-    this.suspensionY += this.suspensionVelY * dt;
-    if (this.suspensionY < -0.08) {
-      this.suspensionY = -0.08;
-      this.suspensionVelY = Math.max(0, this.suspensionVelY);
-    }
-
-    // Animate scrolling river, ocean & capillary water normal textures
-    this.textures.riverWater.offset.y = (this.textures.riverWater.offset.y - dt * 0.45) % 1;
-    this.textures.oceanWater.offset.y = (this.textures.oceanWater.offset.y - dt * 0.22) % 1;
-    this.textures.waterNormal.offset.x = (this.textures.waterNormal.offset.x + dt * 0.08) % 1;
-    this.textures.waterNormal.offset.y = (this.textures.waterNormal.offset.y - dt * 0.32) % 1;
-
-    // 5. Update World, Traffic, Cattle, Transport Landmarks & Rivals
-    this.populateAhead(BAND3_HORIZON_METERS);
-    this.updateRoadSegments();
-    this.updateHills();
-    this.updateInstancedFoliage();
-    this.updateProps();
-    this.updateTransportLandmarks(dt);
-    this.updateTrafficAndDraft(dt, spec);
-    this.updateCattle(dt, spec);
-    this.updateRivals(dt);
-    this.updateHornWaves(dt);
-    this.updateFxParticles(dt, brake, spec);
-
-    // Halt immediately if a collision ended the race so engine sound never restarts
-    if (this.phase !== 'racing') {
-      this.audio.stopEngineImmediate();
-      return;
-    }
-
-    // 6. Position & Animate Player Vehicle + Articulated Rider + Tangent-Aligned Camera
+    // 5. Update Player Rig in World Space (Zero Euler Gimbal Lock around 360° Circuit)
     const isCar = spec.category === 'car';
-    this.wheelSpin -= (this.playerSpeedMs / (isCar ? 0.36 : 0.32)) * dt;
-    const pSlope = this.getRoadSlopeTangent(this.playerDistance);
-    const pPitch = this.getRoadPitchTangent(this.playerDistance);
-    const pBank = this.getRoadBankAngle(this.playerDistance);
-    const pAng = Math.atan(pSlope);
-    const pPitchAng = Math.atan(pPitch);
-    const pRightX = Math.cos(pAng);
-    const pRightZ = Math.sin(pAng);
-    const pFwdX = Math.sin(pAng) * Math.cos(pPitchAng);
-    const pFwdY = Math.sin(pPitchAng);
-    const pFwdZ = -Math.cos(pAng) * Math.cos(pPitchAng);
+    const speedKmh = this.playerSpeedMs * 3.6;
+    const normalTopMs = spec.topSpeedKmh / 3.6;
+    const suspY = Math.max(0, this.suspensionY);
 
-    const bikeX = this.playerLaneX * pRightX;
-    const bikeY = Math.max(0, this.suspensionY) + this.playerLaneX * Math.sin(pBank);
-    const bikeZ = this.playerLaneX * pRightZ;
+    const bikeX = _pSample.x + this.playerLaneX * _pSample.rx + suspY * _pSample.ux;
+    const bikeY = _pSample.y + this.playerLaneX * _pSample.ry + suspY * _pSample.uy;
+    const bikeZ = _pSample.z + this.playerLaneX * _pSample.rz + suspY * _pSample.uz;
+
+    _vBasisRight.set(_pSample.rx, _pSample.ry, _pSample.rz);
+    _vBasisUp.set(_pSample.ux, _pSample.uy, _pSample.uz);
+    _vBasisFwd.set(-_pSample.tx, -_pSample.ty, -_pSample.tz);
+    _vRotMat.makeBasis(_vBasisRight, _vBasisUp, _vBasisFwd);
+    _vQuatA.setFromRotationMatrix(_vRotMat);
 
     this.activePlayerRig.root.position.set(bikeX, bikeY, bikeZ);
-    this.activePlayerRig.root.rotation.order = 'YXZ';
-    this.activePlayerRig.root.rotation.set(pPitchAng, -pAng, pBank);
-    this.activePlayerRig.leanGroup.rotation.z = this.playerLean;
+    this.activePlayerRig.root.quaternion.copy(_vQuatA);
+
+    this.wheelSpin -= (this.playerSpeedMs / (isCar ? 0.36 : 0.32)) * dt;
+    this.activePlayerRig.leanGroup.rotation.order = 'YXZ';
+    this.activePlayerRig.leanGroup.rotation.set(
+      this.playerPitch,
+      -this.playerYawOffset,
+      this.playerLean
+    );
     if (isCar) {
       this.activePlayerRig.steerGroup.rotation.y = 0;
       this.activePlayerRig.steerGroup.rotation.z = -this.steerSmooth * 0.45;
     } else {
       this.activePlayerRig.steerGroup.rotation.z = 0;
-      this.activePlayerRig.steerGroup.rotation.y = -this.steerSmooth * 0.14;
+      this.activePlayerRig.steerGroup.rotation.y = -this.steerSmooth * 0.22;
       if (this.activePlayerRig.hasGltfRider) {
         this.activePlayerRig.riderTorsoPivot.rotation.x = -this.riderTuck * 0.14;
         this.activePlayerRig.riderTorsoPivot.rotation.z = this.playerLean * 0.16;
@@ -4529,11 +5051,20 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     this.activePlayerRig.frontWheel.rotation.x = this.wheelSpin;
     this.activePlayerRig.rearWheel.rotation.x = this.wheelSpin;
 
-    // Directional Road-Spreading Headlights & Taillight Road Glow (zero circular blobs)
+    // Brake Rotor Glow
+    if (this.activePlayerRig.rotorMat) {
+      this.activePlayerRig.rotorMat.emissiveIntensity = THREE.MathUtils.clamp(
+        this.brakeTempRatio * 2.6,
+        0,
+        2.6
+      );
+    }
+
+    // Headlights, Taillights, Volumetric Cones & Nitro Exhaust
     const highBeamAlpha =
       this.highBeamActiveTimer > 0 ? Math.min(1, this.highBeamActiveTimer * 3.5) : 0;
     const headEmissive = Math.min(2.0, 0.28 + this.currentNightFactor * 1.45 + highBeamAlpha * 1.65);
-    const tailEmissive = Math.min(2.0, 0.65 + this.currentNightFactor * 1.15 + (brake ? 1.1 : 0));
+    const tailEmissive = Math.min(2.0, 0.65 + this.currentNightFactor * 1.15 + (this.isBrakingNow ? 1.1 : 0));
     this.activePlayerRig.headlightMat.emissiveIntensity = headEmissive;
     this.activePlayerRig.taillightMat.emissiveIntensity = tailEmissive;
     if (this.activePlayerRig.extraHeadlightMats) {
@@ -4559,7 +5090,9 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     }
     if (this.activePlayerRig.taillightRoadPool) {
       const tMat = this.activePlayerRig.taillightRoadPool.material as THREE.MeshBasicMaterial;
-      tMat.opacity = 0.14 + this.currentNightFactor * 0.46 + (brake ? 0.36 : 0);
+      const tailOp = this.currentNightFactor * 0.36 + (this.isBrakingNow ? 0.24 : 0);
+      tMat.opacity = tailOp;
+      this.activePlayerRig.taillightRoadPool.visible = tailOp > 0.02;
     }
     if (this.activePlayerRig.headlightSpot) {
       this.activePlayerRig.headlightSpot.intensity =
@@ -4567,7 +5100,6 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
       this.activePlayerRig.headlightSpot.target.position.z = -30 - highBeamAlpha * 16;
     }
 
-    // Volumetric airborne headlight cone(s) scaling with night, rain, dust, fog & high-beam dipper
     if (this.playerVolBeamGroup) {
       const fogDensity = (this.scene.fog as THREE.FogExp2).density;
       const hazeBoost = THREE.MathUtils.clamp(
@@ -4584,12 +5116,11 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
       );
       this.playerVolBeamGroup.visible = beamStrength > 0.012;
       if (this.playerVolBeamGroup.visible) {
-        const isCar = BIKE_SPECS[this.selectedBike].category === 'car';
         this.playerVolBeamBike.visible = !isCar;
         this.playerVolBeamCarL.visible = isCar;
         this.playerVolBeamCarR.visible = isCar;
         this.playerVolBeamGroup.position.copy(this.activePlayerRig.root.position);
-        this.playerVolBeamGroup.rotation.copy(this.activePlayerRig.root.rotation);
+        this.playerVolBeamGroup.quaternion.copy(_vQuatA);
         const beamLen = 1.0 + highBeamAlpha * 0.45 + this.curRain * 0.08;
         const beamWidth = 1.0 + highBeamAlpha * 0.14 + this.curRain * 0.08;
         this.playerVolBeamBike.scale.set(beamWidth, beamWidth * 0.82, beamLen);
@@ -4611,7 +5142,40 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
         : 0.1;
     }
 
-    // Update live 3D cockpit analog+digital speedometer cluster
+    // Center Sky Dome & Active Weather Emitters around Player Vehicle
+    this.skyDome.position.set(bikeX, 0, bikeZ);
+    this.starPoints.position.set(bikeX, 0, bikeZ);
+    if (this.rainLines.visible) {
+      this.rainLines.position.set(bikeX, bikeY, bikeZ);
+      this.rainLines.quaternion.copy(_vQuatA);
+    }
+    if (this.dustPoints.visible) {
+      this.dustPoints.position.set(bikeX, bikeY, bikeZ);
+      this.dustPoints.quaternion.copy(_vQuatA);
+    }
+    if (this.snowPoints.visible) {
+      this.snowPoints.position.set(bikeX, bikeY, bikeZ);
+      this.snowPoints.quaternion.copy(_vQuatA);
+    }
+    if (this.leafPoints.visible) {
+      this.leafPoints.position.set(bikeX, bikeY, bikeZ);
+      this.leafPoints.quaternion.copy(_vQuatA);
+    }
+    if (this.sakuraPoints.visible) {
+      this.sakuraPoints.position.set(bikeX, bikeY, bikeZ);
+      this.sakuraPoints.quaternion.copy(_vQuatA);
+    }
+    if (this.cycloneAirLines.visible) {
+      this.cycloneAirLines.position.set(bikeX, bikeY, bikeZ);
+      this.cycloneAirLines.quaternion.copy(_vQuatA);
+    }
+
+    // 6. Sync Rivals, Horn Waves & World-Space FX Particles
+    this.syncRivalsVisuals(dt);
+    this.updateHornWaves(dt);
+    this.updateFxParticles(dt, this.isBrakingNow, spec);
+
+    // 7. Live 3D Cockpit Cluster & Track-Aligned Speed Lines
     this.dashUpdateAccum += dt;
     if (this.dashUpdateAccum >= 0.04) {
       this.dashUpdateAccum = 0;
@@ -4625,19 +5189,19 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
       );
     }
 
-    // Speed lines aligned to curved & sloped vehicle heading
     this.speedLinesGroup.visible = speedKmh > 105 || this.isBoosting || this.isDrafting;
     if (this.speedLinesGroup.visible) {
       this.speedLinesGroup.position.set(bikeX, bikeY, bikeZ);
-      this.speedLinesGroup.rotation.order = 'YXZ';
-      this.speedLinesGroup.rotation.set(pPitchAng, -pAng, 0);
-      this.speedLinesGroup.children.forEach((c) => {
+      this.speedLinesGroup.quaternion.copy(_vQuatA);
+      const children = this.speedLinesGroup.children;
+      for (let i = 0; i < children.length; i++) {
+        const c = children[i];
         c.position.z += Math.max(18, this.playerSpeedMs * 1.45) * dt;
         if (c.position.z > 2) c.position.z = -18 - Math.random() * 8;
-      });
+      }
     }
 
-    // Camera Mode: Low Third-Person Chase Camera (Default) vs Bike Cockpit / Car Hood-Sightline
+    // 8. Apex Look-Ahead + Helmet-Cam Spring-Damped Chase & Cockpit Camera
     const tNow = performance.now();
     const speedRatio = Math.min(1.25, speedKmh / 160);
     const engineVib =
@@ -4651,16 +5215,14 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
       (speedKmh > 65 ? Math.sin(tNow * 0.061) * 0.0022 * speedRatio : 0) +
       (this.cameraShake > 0 ? (Math.random() - 0.5) * this.cameraShake * 0.35 : 0);
 
-    const lookDist = this.playerDistance + 28;
-    const lookAng = Math.atan(this.getRoadSlopeTangent(lookDist));
-    const lookAheadX =
-      this.getRoadCenterX(lookDist) -
-      this.getRoadCenterX(this.playerDistance) +
-      this.playerLaneX * 0.68 * Math.cos(lookAng);
-    const lookAheadY =
-      (this.cameraMode === 'cockpit' ? (isCar ? 1.15 : 0.92) : isCar ? 1.0 : 0.82) +
-      (this.getRoadHeightY(lookDist) - this.getRoadHeightY(this.playerDistance));
-    const lookAheadZ = -28 + this.playerLaneX * 0.68 * Math.sin(lookAng);
+    // Blend look-ahead target toward the upcoming corner's inner apex (idealLineX)
+    const apexTargetX = THREE.MathUtils.lerp(this.playerLaneX * 0.72, _pLookSample.idealLineX, 0.52);
+    const lookH = this.cameraMode === 'cockpit' ? (isCar ? 1.12 : 0.96) : isCar ? 0.95 : 0.85;
+    _vCamLook.set(
+      _pLookSample.x + apexTargetX * _pLookSample.rx + lookH * _pLookSample.ux,
+      _pLookSample.y + apexTargetX * _pLookSample.ry + lookH * _pLookSample.uy,
+      _pLookSample.z + apexTargetX * _pLookSample.rz + lookH * _pLookSample.uz
+    );
 
     if (this.launchCamBlend > 0) {
       this.launchCamBlend = Math.max(0, this.launchCamBlend - dt / 1.15);
@@ -4670,75 +5232,69 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     if (this.cameraMode === 'cockpit') {
       this.activePlayerRig.riderGroup.visible = launchEase > 0.32;
 
-      const targetFov = (isCar ? 66 : 68) + (speedKmh / 210) * 14 + (this.isBoosting ? 7 : 0);
+      const targetFov = (isCar ? 66 : 69) + (speedKmh / 215) * 14 + (this.isBoosting ? 7 : 0);
       const nextFov = THREE.MathUtils.damp(this.camera.fov, targetFov, 6, dt);
       this.camera.fov = THREE.MathUtils.lerp(nextFov, 52, launchEase);
       this.camera.updateProjectionMatrix();
 
-      if (isCar) {
-        const isSuv = spec.id === 'suv_4x4';
-        const latCam = shakeX;
-        const fwdOffset = 0.72;
-        const hoodY = bikeY + (isSuv ? 1.54 : 1.28) + roadVib;
-        _launchCamTargetPos.set(
-          bikeX + latCam * pRightX + fwdOffset * pFwdX,
-          hoodY + fwdOffset * pFwdY,
-          bikeZ + latCam * pRightZ + fwdOffset * pFwdZ
-        );
-      } else {
-        const latCam = -Math.sin(this.playerLean) * 0.22 + shakeX;
-        const fwdOffset = -0.09;
-        _launchCamTargetPos.set(
-          bikeX + latCam * pRightX + fwdOffset * pFwdX,
-          bikeY + 1.31 - this.riderTuck * 0.06 + fwdOffset * pFwdY + roadVib,
-          bikeZ + latCam * pRightZ + fwdOffset * pFwdZ
-        );
-      }
-      _launchCamDriveLook.set(lookAheadX, lookAheadY, lookAheadZ);
+      const latCam = (isCar ? 0 : -Math.sin(this.playerLean) * 0.22) + this.camLatLag * 0.28 + shakeX;
+      const fwdOffset = isCar ? 0.72 : -0.09;
+      const eyeUp =
+        (isCar ? (spec.id === 'suv_4x4' ? 1.54 : 1.28) : 1.31 - this.riderTuck * 0.06) +
+        roadVib +
+        this.camPitchSpring * 0.45;
+      _vCamPos.set(
+        bikeX + latCam * _pSample.rx + fwdOffset * _pSample.tx + eyeUp * _pSample.ux,
+        bikeY + latCam * _pSample.ry + fwdOffset * _pSample.ty + eyeUp * _pSample.uy,
+        bikeZ + latCam * _pSample.rz + fwdOffset * _pSample.tz + eyeUp * _pSample.uz
+      );
 
       if (launchEase > 0.001) {
-        this.camera.position.lerpVectors(_launchCamTargetPos, this.launchStartPos, launchEase);
-        _launchCamBlendLook.lerpVectors(_launchCamDriveLook, this.launchStartTarget, launchEase);
+        this.camera.position.lerpVectors(_vCamPos, this.launchStartPos, launchEase);
+        _launchCamBlendLook.lerpVectors(_vCamLook, this.launchStartTarget, launchEase);
         this.camera.lookAt(_launchCamBlendLook);
-        this.camera.rotateZ(this.playerLean * (isCar ? 0.25 : 0.44) * (1 - launchEase));
+        this.camera.rotateZ((this.playerLean * (isCar ? 0.25 : 0.44) + this.camRollSpring) * (1 - launchEase));
       } else {
-        this.camera.position.copy(_launchCamTargetPos);
-        this.camera.lookAt(_launchCamDriveLook);
-        this.camera.rotateZ(this.playerLean * (isCar ? 0.25 : 0.44));
+        this.camera.position.copy(_vCamPos);
+        this.camera.lookAt(_vCamLook);
+        this.camera.rotateZ(this.playerLean * (isCar ? 0.25 : 0.44) + this.camRollSpring);
       }
+      this.camWorldX = this.camera.position.x;
+      this.camWorldY = this.camera.position.y;
+      this.camWorldZ = this.camera.position.z;
     } else {
       this.activePlayerRig.riderGroup.visible = true;
 
-      const targetFov = (isCar ? 62 : 63) + (speedKmh / 205) * 14 + (this.isBoosting ? 7.5 : 0);
+      const targetFov = (isCar ? 62 : 63) + (speedKmh / 210) * 14 + (this.isBoosting ? 7.5 : 0);
       const nextFov = THREE.MathUtils.damp(this.camera.fov, targetFov, 6, dt);
       this.camera.fov = THREE.MathUtils.lerp(nextFov, 52, launchEase);
       this.camera.updateProjectionMatrix();
 
-      const latCam = -this.playerLaneX * 0.14 - Math.sin(this.playerLean) * 0.18 + shakeX;
-      const chaseBack = isCar ? -6.8 : -4.35;
-      const chaseHeight = isCar ? 3.35 : 2.55;
-      const chaseTargetY = Math.max(
-        bikeY + 1.15,
-        bikeY + chaseHeight + chaseBack * pFwdY + roadVib
+      const latCam =
+        -Math.sin(this.playerLean) * 0.16 + this.camLatLag + shakeX;
+      const chaseBack = (isCar ? -6.8 : -4.45) - Math.max(0, this.camPitchSpring * 4.5);
+      const chaseHeight = (isCar ? 3.35 : 2.55) + roadVib - this.camPitchSpring * 1.4;
+      _vCamPos.set(
+        bikeX + latCam * _pSample.rx + chaseBack * _pSample.tx + chaseHeight * _pSample.ux,
+        bikeY + latCam * _pSample.ry + chaseBack * _pSample.ty + chaseHeight * _pSample.uy,
+        bikeZ + latCam * _pSample.rz + chaseBack * _pSample.tz + chaseHeight * _pSample.uz
       );
-      _launchCamTargetPos.set(
-        bikeX + latCam * pRightX + chaseBack * pFwdX,
-        chaseTargetY,
-        bikeZ + latCam * pRightZ + chaseBack * pFwdZ
-      );
-      _launchCamDriveLook.set(lookAheadX, lookAheadY, lookAheadZ);
-      const chaseRoll = this.playerLean * (isCar ? 0.1 : 0.24);
+      const chaseRoll = this.playerLean * (isCar ? 0.12 : 0.25) + this.camRollSpring * 0.45;
 
       if (launchEase > 0.001) {
-        this.camera.position.lerpVectors(_launchCamTargetPos, this.launchStartPos, launchEase);
-        _launchCamBlendLook.lerpVectors(_launchCamDriveLook, this.launchStartTarget, launchEase);
+        this.camera.position.lerpVectors(_vCamPos, this.launchStartPos, launchEase);
+        _launchCamBlendLook.lerpVectors(_vCamLook, this.launchStartTarget, launchEase);
         this.camera.lookAt(_launchCamBlendLook);
         this.camera.rotateZ(chaseRoll * (1 - launchEase));
+        this.camWorldX = this.camera.position.x;
+        this.camWorldY = this.camera.position.y;
+        this.camWorldZ = this.camera.position.z;
       } else {
-        this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, _launchCamTargetPos.x, 14, dt);
-        this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, _launchCamTargetPos.y, 14, dt);
-        this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, _launchCamTargetPos.z, 14, dt);
-        this.camera.lookAt(_launchCamDriveLook);
+        this.camWorldX = THREE.MathUtils.damp(this.camWorldX, _vCamPos.x, 14, dt);
+        this.camWorldY = THREE.MathUtils.damp(this.camWorldY, _vCamPos.y, 14, dt);
+        this.camWorldZ = THREE.MathUtils.damp(this.camWorldZ, _vCamPos.z, 14, dt);
+        this.camera.position.set(this.camWorldX, this.camWorldY, this.camWorldZ);
+        this.camera.lookAt(_vCamLook);
         this.camera.rotateZ(chaseRoll);
       }
     }
@@ -4750,19 +5306,28 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
       this.activePlayerRig.leanGroup.visible = true;
     }
 
-    // 7. Audio RPM
+    // 9. Audio RPM + Granular Load + Tire Scrub/Squeal + Overrun Pops + Crowd/Curb Bed
     this.audio.updateEngine(
-      this.playerSpeedMs > 0.2,
+      this.playerSpeedMs > 0.2 || (this.countdownTimer > 0 && this.throttleLoadSmooth > 0.15),
       this.selectedBike,
       this.currentRpmRatio,
       this.isBoosting,
       this.isDrafting,
       this.currentGear,
-      this.playerSpeedMs / normalTopMs
+      this.playerSpeedMs / normalTopMs,
+      this.throttleLoadSmooth,
+      this.tireSlipRatio,
+      this.tireTempC
+    );
+    this.audio.updateCrowdAndCurb(
+      true,
+      this.crowdEnergy,
+      this.isOnCurbNow,
+      Math.min(1, this.playerSpeedMs / normalTopMs)
     );
 
     this.hudEmitAccum += dt;
-    if (this.hudEmitAccum >= 0.06) {
+    if (this.hudEmitAccum >= 0.085) {
       this.hudEmitAccum = 0;
       this.emitHudSnapshot();
     }
@@ -4772,23 +5337,39 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     const spec = BIKE_SPECS[this.selectedBike];
     const isCar = spec.category === 'car';
     if (!this.showroomDragActive) {
-      this.garageOrbitAngle += dt * (this.showroomOpen ? 0.28 : 0.34);
+      if (this.showroomOpen) {
+        this.garageOrbitAngle += dt * 0.28;
+      } else {
+        const swayTarget = 0.48 + Math.sin(performance.now() * 0.00042) * 0.24;
+        this.garageOrbitAngle = THREE.MathUtils.damp(this.garageOrbitAngle, swayTarget, 2.4, dt);
+      }
     }
-    const camR = this.showroomOpen ? (isCar ? 5.1 : 3.75) : isCar ? 5.45 : 4.05;
-    const camH = this.showroomOpen ? (isCar ? 2.02 : 1.65) : isCar ? 1.92 : 1.72;
+    const camR = this.showroomOpen ? (isCar ? 5.1 : 3.75) : isCar ? 5.3 : 3.85;
+    const camH = this.showroomOpen ? (isCar ? 2.02 : 1.65) : isCar ? 1.86 : 1.56;
+    const focusX = this.showroomOpen ? 0 : -2.2;
     this.camera.fov = this.showroomOpen ? 48 : 52;
     this.camera.updateProjectionMatrix();
     this.camera.position.set(
-      Math.sin(this.garageOrbitAngle) * camR,
+      focusX + Math.sin(this.garageOrbitAngle) * camR,
       camH,
       Math.cos(this.garageOrbitAngle) * camR
     );
-    this.camera.lookAt(0, isCar ? 0.88 : 0.62, 0);
+    this.camera.lookAt(
+      this.showroomOpen ? 0 : -1.5,
+      isCar ? 0.88 : 0.66,
+      this.showroomOpen ? 0 : -4.2
+    );
     this.activePlayerRig.riderGroup.visible = true;
-    this.activePlayerRig.root.position.set(0, 0.32, 0);
+    this.activePlayerRig.root.position.set(focusX, this.showroomOpen ? 0.32 : 0.02, 0);
     this.activePlayerRig.root.rotation.set(0, 0, 0);
+    this.activePlayerRig.leanGroup.rotation.set(0, 0, 0);
+    this.activePlayerRig.steerGroup.rotation.set(0, 0, 0);
+    if (this.activePlayerRig.rotorMat) this.activePlayerRig.rotorMat.emissiveIntensity = 0;
     if (this.activePlayerRig.roadLightSpread) {
       this.activePlayerRig.roadLightSpread.visible = false;
+    }
+    if (this.activePlayerRig.taillightRoadPool) {
+      this.activePlayerRig.taillightRoadPool.visible = false;
     }
     if (this.playerVolBeamGroup) {
       this.playerVolBeamGroup.visible = false;
@@ -4797,23 +5378,32 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     this.showroomBayGroup.visible = this.showroomOpen;
     this.showroomSpot.intensity = this.showroomOpen ? 72 : 0;
 
+    // Reset atmospheric meshes around origin for grid/showroom view
+    this.skyDome.position.set(0, 0, 0);
+    this.starPoints.position.set(0, 0, 0);
+    this.rainLines.position.set(0, 0, 0);
+    this.rainLines.quaternion.identity();
+    this.dustPoints.position.set(0, 0, 0);
+    this.dustPoints.quaternion.identity();
+    this.snowPoints.position.set(0, 0, 0);
+    this.snowPoints.quaternion.identity();
+    this.leafPoints.position.set(0, 0, 0);
+    this.leafPoints.quaternion.identity();
+    this.sakuraPoints.position.set(0, 0, 0);
+    this.sakuraPoints.quaternion.identity();
+    this.cycloneAirLines.position.set(0, 0, 0);
+    this.cycloneAirLines.quaternion.identity();
+
     this.updateSeasonAndWeather(dt);
     this.applyDayNightCycle(this.timeHours24);
     if (this.fxMistPoints) {
       this.fxMistPoints.visible = false;
       this.fxSparkPoints.visible = false;
     }
-    if (!this.showroomOpen) {
-      this.updateRoadSegments();
-      this.updateHills();
-      this.updateInstancedFoliage();
-      this.updateProps();
-    } else if (this.instancedGrassMesh) {
-      this.instancedGrassMesh.visible = false;
-      this.instancedShrubMesh.visible = false;
-      this.instancedWoodlandTrunks.visible = false;
-      this.instancedWoodlandCrowns.visible = false;
+    if (this.circuitGroup) {
+      this.circuitGroup.visible = !this.showroomOpen;
     }
+    this.setHighwaySceneryVisible(false);
   }
 
   private populateAhead(horizonMeters: number): void {
@@ -5563,11 +6153,21 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     rotY: number,
     scale = 1
   ): void {
-    const rig = buildRoadsideProp(kind, this.textures);
-    if (scale !== 1) {
-      rig.root.scale.setScalar(scale);
+    const pool = this.propPool.get(kind);
+    let rig: PropRig;
+    if (pool && pool.length > 0) {
+      rig = pool.pop()!;
+      rig.root.visible = true;
+    } else {
+      rig = buildRoadsideProp(kind, this.textures);
+      rig.root.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          obj.castShadow = false;
+        }
+      });
+      this.scene.add(rig.root);
     }
-    this.scene.add(rig.root);
+    rig.root.scale.setScalar(scale);
     this.props.push({ kind, rig, distance, sideOffset, rotY, scale });
   }
 
@@ -5792,7 +6392,9 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     const baseSegIndex = Math.floor((this.playerDistance - ROAD_LOOKBACK) / SEGMENT_LENGTH);
     const playerCurveX = this.getRoadCenterX(this.playerDistance);
     const playerY = this.getRoadHeightY(this.playerDistance);
+    const anchorDist = Math.floor(this.playerDistance / 1000) * 1000;
 
+    this.roadGroup.position.set(-playerCurveX, -playerY, this.playerDistance - anchorDist);
     this.waterScrollUniform.value.set(playerCurveX, this.playerDistance);
 
     const leftCols0 = new Float64Array(5);
@@ -5807,13 +6409,13 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
       hw: number,
       rx: number,
       rz: number,
-      yBase: number
+      yBaseWorld: number
     ): void => {
       const eps = 1.0;
-      const yD = this.getRoadHeightY(d + eps) - playerY + this.getTerrainSurfaceY(d + eps, off, hw);
-      const yO = this.getRoadHeightY(d) - playerY + this.getTerrainSurfaceY(d, off + eps, hw);
-      const hyD = (yD - yBase) / eps;
-      const hyO = (yO - yBase) / eps;
+      const yD = this.getRoadHeightY(d + eps) + this.getTerrainSurfaceY(d + eps, off, hw);
+      const yO = this.getRoadHeightY(d) + this.getTerrainSurfaceY(d, off + eps, hw);
+      const hyD = (yD - yBaseWorld) / eps;
+      const hyO = (yO - yBaseWorld) / eps;
       const nx = -hyO * rx - rz * hyD;
       const ny = 1.0;
       const nz = rx * hyD - hyO * rz;
@@ -5821,29 +6423,46 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
       nAttr.setXYZ(idx, nx * inv, ny * inv, nz * inv);
     };
 
+    const isGaragePhase = this.phase === 'garage';
+
     for (let i = 0; i < SEGMENT_COUNT; i++) {
       const segIdx = baseSegIndex + i;
+      const slotIdx = ((segIdx % SEGMENT_COUNT) + SEGMENT_COUNT) % SEGMENT_COUNT;
+      const slot = this.segments[slotIdx];
       const d0 = segIdx * SEGMENT_LENGTH;
       const d1 = d0 + SEGMENT_LENGTH;
       const dMid = d0 + SEGMENT_LENGTH * 0.5;
-      const slot = this.segments[i];
+      const hideHubMedian = isGaragePhase && dMid > -14 && dMid < 14;
+
+      if (slot.cachedSegIdx === segIdx && slot.cachedAnchorDist === anchorDist) {
+        if (slot.cachedGarageHide !== hideHubMedian) {
+          slot.cachedGarageHide = hideHubMedian;
+          slot.medianMesh.visible = slot.cachedHasMedian && !hideHubMedian;
+        }
+        continue;
+      }
+
+      slot.cachedSegIdx = segIdx;
+      slot.cachedAnchorDist = anchorDist;
+      slot.cachedGarageHide = hideHubMedian;
 
       const info0 = this.getZoneInfoAt(d0);
       const infoMid = this.getZoneInfoAt(dMid);
       const info1 = this.getZoneInfoAt(d1);
       const biomeMid = this.getBiomeAt(dMid);
+      slot.cachedHasMedian = infoMid.hasMedian;
 
-      const c0x = this.getRoadCenterX(d0) - playerCurveX;
-      const c0y = this.getRoadHeightY(d0) - playerY;
-      const c0z = -(d0 - this.playerDistance);
+      const c0x = this.getRoadCenterX(d0);
+      const c0y = this.getRoadHeightY(d0);
+      const c0z = -(d0 - anchorDist);
       const ang0 = Math.atan(this.getRoadSlopeTangent(d0));
       const rx0 = Math.cos(ang0);
       const rz0 = Math.sin(ang0);
       const bank0 = this.getRoadBankAngle(d0);
 
-      const c1x = this.getRoadCenterX(d1) - playerCurveX;
-      const c1y = this.getRoadHeightY(d1) - playerY;
-      const c1z = -(d1 - this.playerDistance);
+      const c1x = this.getRoadCenterX(d1);
+      const c1y = this.getRoadHeightY(d1);
+      const c1z = -(d1 - anchorDist);
       const ang1 = Math.atan(this.getRoadSlopeTangent(d1));
       const rx1 = Math.cos(ang1);
       const rz1 = Math.sin(ang1);
@@ -5968,15 +6587,14 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
       const pitch = this.getRoadPitchTangent(dMid);
       const segStretch = Math.hypot(slope, pitch, 1) * 1.04;
       slot.group.position.set(
-        this.getRoadCenterX(dMid) - playerCurveX,
-        this.getRoadHeightY(dMid) - playerY,
-        -(dMid - this.playerDistance)
+        this.getRoadCenterX(dMid),
+        this.getRoadHeightY(dMid),
+        -(dMid - anchorDist)
       );
       slot.group.rotation.y = -Math.atan(slope);
       slot.group.rotation.x = Math.atan(pitch);
       slot.group.rotation.z = bankMid;
 
-      const hideHubMedian = this.phase === 'garage' && dMid > -14 && dMid < 14;
       slot.medianMesh.visible = infoMid.hasMedian && !hideHubMedian;
       slot.medianMesh.scale.z = segStretch;
       slot.chowkCrossMesh.visible = infoMid.isChowkSpot;
@@ -6183,8 +6801,11 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
       mesh.frustumCulled = false;
     };
 
-    // 1. Roadside Botanical Grass Tufts (640 instances, 1 draw call)
-    this.grassCache = this.createFoliageLayerCache(128, 5, 2.2);
+    const isLow = this.graphicsQuality === 'low';
+    const isMed = this.graphicsQuality === 'medium';
+
+    // 1. Roadside Botanical Grass Tufts (scaled by quality to lower initial GPU spike)
+    this.grassCache = this.createFoliageLayerCache(isLow ? 24 : isMed ? 40 : 64, isLow ? 2 : 3, 2.2);
     const grassGeo = makeCrossedStarGeo(1.18, 0.92, -0.1, 0.06, 3);
     const grassMat = new THREE.MeshStandardMaterial({
       map: this.textures.grassTuftTex,
@@ -6195,13 +6816,13 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     });
     applyFoliageWindShader(grassMat, 'inst-foliage-grass-v1', 0.0, 0.85, 0.18);
     this.instancedGrassMesh = new THREE.InstancedMesh(grassGeo, grassMat, this.grassCache.count);
-    this.instancedGrassMesh.receiveShadow = true;
+    this.instancedGrassMesh.receiveShadow = false;
     this.instancedGrassMesh.castShadow = false;
     initInstanceColors(this.instancedGrassMesh);
     this.scene.add(this.instancedGrassMesh);
 
-    // 2. Mid-Layer Roadside Leafy Shrubs (240 instances, 1 draw call)
-    this.shrubCache = this.createFoliageLayerCache(60, 4, 4.8);
+    // 2. Mid-Layer Roadside Leafy Shrubs (scaled by quality)
+    this.shrubCache = this.createFoliageLayerCache(isLow ? 12 : isMed ? 20 : 30, isLow ? 2 : isMed ? 2 : 3, 4.8);
     const shrubGeo = makeCrossedStarGeo(2.35, 1.85, -0.16, 0.14, 3);
     const shrubMat = new THREE.MeshStandardMaterial({
       map: this.textures.foliageLeafTex,
@@ -6212,13 +6833,13 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     });
     applyFoliageWindShader(shrubMat, 'inst-foliage-shrub-v1', 0.05, 1.65, 0.16);
     this.instancedShrubMesh = new THREE.InstancedMesh(shrubGeo, shrubMat, this.shrubCache.count);
-    this.instancedShrubMesh.receiveShadow = true;
+    this.instancedShrubMesh.receiveShadow = false;
     this.instancedShrubMesh.castShadow = false;
     initInstanceColors(this.instancedShrubMesh);
     this.scene.add(this.instancedShrubMesh);
 
-    // 3. Distant Hillside Woodland Groves (168 trees = 2 draw calls: tapered trunks + crossed crowns)
-    this.woodlandCache = this.createFoliageLayerCache(42, 4, 6.8);
+    // 3. Distant Hillside Woodland Groves (scaled by quality)
+    this.woodlandCache = this.createFoliageLayerCache(isLow ? 8 : isMed ? 14 : 20, isLow ? 2 : isMed ? 2 : 3, 6.8);
     const wTrunkGeo = new THREE.CylinderGeometry(0.15, 0.34, 4.2, 6);
     wTrunkGeo.translate(0, 1.5, 0); // sink base -0.6m into sloped hillsides
     const wTrunkMat = new THREE.MeshStandardMaterial({
@@ -6583,8 +7204,17 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
       const p = this.props[i];
       const keepBehind = Math.abs(p.sideOffset) >= 110 ? 140 : ROAD_LOOKBACK + 38;
       if (p.distance < this.playerDistance - keepBehind) {
-        this.scene.remove(p.rig.root);
-        this.props.splice(i, 1);
+        p.rig.root.visible = false;
+        let pool = this.propPool.get(p.kind);
+        if (!pool) {
+          pool = [];
+          this.propPool.set(p.kind, pool);
+        }
+        pool.push(p.rig);
+        const last = this.props.pop()!;
+        if (i < this.props.length) {
+          this.props[i] = last;
+        }
         continue;
       }
 
@@ -7431,171 +8061,221 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     }
   }
 
-  // Aggressive, competitive AI rivals (race Cars vs player Cars, Motorcycles vs player Motorcycles)
-  private updateRivals(dt: number): void {
-    const playerCurveX = this.getRoadCenterX(this.playerDistance);
-    const playerY = this.getRoadHeightY(this.playerDistance);
-    const standings = this.getStandings();
+  // Hardcore Circuit Rivals with Corner-Phase Racing Lines, Hysteresis Overtakes, Slipstream Drafting & Zero Jiggle
+  private stepRivalsPhysics(dt: number): void {
     const isCarMode = BIKE_SPECS[this.selectedBike].category === 'car';
+    const maxEdge = this.circuitTrack.roadHalfWidth - 0.55;
 
-    for (const r of this.rivals) {
+    for (let i = 0; i < this.rivals.length; i++) {
+      const r = this.rivals[i];
+      if (this.countdownTimer > 0) {
+        r.speedMs = 0;
+        r.leanAngle = 0;
+        continue;
+      }
+
       const rSpec = BIKE_SPECS[isCarMode ? r.carClass : r.bikeClass];
       const rHalfW = rSpec.halfWidth;
-      const rHalfL = rSpec.halfLength;
-      const info = this.getZoneInfoAt(r.distance);
-      const deltaToPlayer = this.playerDistance - r.distance;
+      this.circuitTrack.sampleAt(r.distance, _rSample);
+      const lookDist = 36 + r.speedMs * 0.55;
+      this.circuitTrack.sampleAt(r.distance + lookDist, _rLookSample);
 
-      // Zone speed factor so rivals push hard on highways & still weave briskly through markets
-      let zoneMult = 1.0;
-      if (info.zoneId === 'state_highway') zoneMult = 0.95;
-      else if (info.zoneId === 'district_road') zoneMult = 0.88;
-      else if (info.zoneId === 'marketplace') zoneMult = 0.8;
-
-      let targetSpeedMs = (r.cruiseKmh * zoneMult) / 3.6;
-
-      // Active competitive pack rubber-banding so rivals stay close and thrilling throughout the race
-      // (deltaToPlayer = playerDistance - r.distance; negative means rival is AHEAD of player)
-      if (this.playerSpeedMs > 4.0) {
-        if (deltaToPlayer > 110) {
-          targetSpeedMs = Math.max(targetSpeedMs * 1.24, this.playerSpeedMs * 1.18);
-        } else if (deltaToPlayer > 55) {
-          targetSpeedMs = Math.max(targetSpeedMs * 1.14, this.playerSpeedMs * 1.08);
-        } else if (deltaToPlayer < -130) {
-          targetSpeedMs = Math.min(targetSpeedMs * 0.56, Math.max(11, this.playerSpeedMs * 0.68));
-        } else if (deltaToPlayer < -75) {
-          targetSpeedMs = Math.min(targetSpeedMs * 0.72, Math.max(13, this.playerSpeedMs * 0.8));
-        } else if (deltaToPlayer < -38) {
-          targetSpeedMs = Math.min(targetSpeedMs * 0.88, Math.max(14, this.playerSpeedMs * 0.92));
+      // 1. Clean trailing slipstream/drafting speed boost behind rivals or player
+      let draftTarget = 0;
+      const dToPlayer = this.circuitTrack.wrapDeltaS(r.distance, this.playerDistance);
+      if (dToPlayer > 3.5 && dToPlayer < 38 && this.playerSpeedMs > 12) {
+        const latGapP = Math.abs(this.playerLaneX - r.laneX);
+        if (latGapP < 2.15) {
+          draftTarget = Math.max(draftTarget, (1 - latGapP / 2.15) * (1 - dToPlayer / 42) * 0.065);
         }
-      } else if (deltaToPlayer < -160) {
-        // If player is stopped/parked, let rivals pause far ahead so they don't vanish into infinity
-        targetSpeedMs *= 0.25;
       }
-
-      // Obstacle avoidance & longitudinal speed matching respecting rival vehicle width + divider
-      const edgePad = rHalfW + 0.48;
-      const maxRivalSide = info.hasMedian || info.hasOncoming ? -(rHalfW + 0.56) : info.halfWidth - edgePad;
-      const minRivalSide = -info.halfWidth + edgePad;
-      let desiredLane = THREE.MathUtils.clamp(r.targetLaneX, minRivalSide, maxRivalSide);
-      let blockerTraffic: TrafficEntity | null = null;
-      let minTrafficDz = 999;
-      for (const t of this.traffic) {
-        const dz = t.distance - r.distance;
-        if (
-          dz > 0 &&
-          dz < t.rig.halfLength + rHalfL + 26 &&
-          Math.abs(t.laneX - r.laneX) < t.rig.halfWidth + rHalfW + 0.65
-        ) {
-          if (dz < minTrafficDz) {
-            minTrafficDz = dz;
-            blockerTraffic = t;
+      for (let j = 0; j < this.rivals.length; j++) {
+        if (i === j) continue;
+        const other = this.rivals[j];
+        const ds = this.circuitTrack.wrapDeltaS(r.distance, other.distance);
+        if (ds > 3.5 && ds < 38 && other.speedMs > 12) {
+          const latGap = Math.abs(other.laneX - r.laneX);
+          if (latGap < 2.15) {
+            draftTarget = Math.max(draftTarget, (1 - latGap / 2.15) * (1 - ds / 42) * 0.065);
           }
-          const dodgeDir = t.laneX > -info.halfWidth * 0.45 ? -1 : 1;
-          desiredLane = THREE.MathUtils.clamp(
-            t.laneX + dodgeDir * (t.rig.halfWidth + rHalfW + 0.95),
-            minRivalSide,
-            maxRivalSide
-          );
+        }
+      }
+      r.draftBoost = THREE.MathUtils.damp(r.draftBoost, draftTarget, 3.2, dt);
+
+      // 2. Competitive pace + gentle long-gap catch-up (> 180m) + curvature braking limit
+      const deltaToPlayer = this.circuitTrack.wrapDeltaS(r.distance, this.playerDistance);
+      let targetSpeedMs = (r.cruiseKmh / 3.6) * (1 + r.draftBoost);
+      if (this.playerSpeedMs > 6.0) {
+        if (deltaToPlayer > 180) {
+          targetSpeedMs = Math.max(targetSpeedMs * 1.12, this.playerSpeedMs * 1.07);
+        } else if (deltaToPlayer < -200) {
+          targetSpeedMs = Math.min(targetSpeedMs * 0.78, Math.max(18, this.playerSpeedMs * 0.85));
         }
       }
 
-      if (blockerTraffic && !blockerTraffic.isOncoming && !blockerTraffic.isWrongSide) {
-        targetSpeedMs = Math.min(
-          targetSpeedMs,
-          blockerTraffic.isParked ? 6 : blockerTraffic.speedMs * 0.94
+      const cornerCap = _rLookSample.cornerLimitMs * (0.95 + r.aggression * 0.09);
+      if (targetSpeedMs > cornerCap) targetSpeedMs = cornerCap;
+
+      // 3. Smooth corner-phase racing line (apex entry -> apex -> exit) + hysteresis-locked overtaking
+      const minLat = -maxEdge + rHalfW;
+      const maxLat = maxEdge - rHalfW;
+      const cornerWeight = THREE.MathUtils.clamp(Math.abs(_rSample.kappa) * 160, 0, 1);
+      let desiredLane = _rSample.idealLineX + r.aiLineBias * (1 - cornerWeight * 0.78);
+
+      r.overtakeTimer = Math.max(0, r.overtakeTimer - dt);
+      let blockedAhead = false;
+      for (let j = 0; j < this.rivals.length; j++) {
+        if (i === j) continue;
+        const other = this.rivals[j];
+        const ds = this.circuitTrack.wrapDeltaS(r.distance, other.distance);
+        const minClearLat = rHalfW + BIKE_SPECS[isCarMode ? other.carClass : other.bikeClass].halfWidth + 0.85;
+        if (ds > 0 && ds < 26 && Math.abs(other.laneX - desiredLane) < minClearLat) {
+          blockedAhead = true;
+          if (r.overtakeTimer <= 0 || r.overtakeSide === 0) {
+            const roomRight = maxLat - other.laneX;
+            const roomLeft = other.laneX - minLat;
+            r.overtakeSide = roomRight >= roomLeft ? 1 : -1;
+            r.overtakeTimer = 1.45;
+          }
+          desiredLane = other.laneX + r.overtakeSide * (minClearLat + 0.65);
+          break;
+        }
+      }
+      if (!blockedAhead && dToPlayer > 0 && dToPlayer < 24 && Math.abs(this.playerLaneX - desiredLane) < rHalfW + 1.45) {
+        blockedAhead = true;
+        if (r.overtakeTimer <= 0 || r.overtakeSide === 0) {
+          const roomRight = maxLat - this.playerLaneX;
+          const roomLeft = this.playerLaneX - minLat;
+          r.overtakeSide = roomRight >= roomLeft ? 1 : -1;
+          r.overtakeTimer = 1.45;
+        }
+        desiredLane = this.playerLaneX + r.overtakeSide * 2.35;
+      }
+      if (!blockedAhead && r.overtakeTimer <= 0) {
+        r.overtakeSide = 0;
+      }
+
+      r.targetLaneX = THREE.MathUtils.clamp(desiredLane, minLat, maxLat);
+
+      const prevLane = r.laneX;
+      r.laneX = THREE.MathUtils.damp(r.laneX, r.targetLaneX, isCarMode ? 3.8 : 4.6, dt);
+
+      const isBrakingRival = r.speedMs > targetSpeedMs + 1.5;
+      if (isBrakingRival) {
+        r.speedMs = Math.max(targetSpeedMs, r.speedMs - 22 * dt);
+      } else {
+        r.speedMs = THREE.MathUtils.damp(r.speedMs, targetSpeedMs, 2.8, dt);
+      }
+      if (r.rig.rotorMat) {
+        const targetGlow = isBrakingRival
+          ? THREE.MathUtils.clamp((r.speedMs - targetSpeedMs) * 0.35, 0.3, 2.4)
+          : 0;
+        r.rig.rotorMat.emissiveIntensity = THREE.MathUtils.damp(
+          r.rig.rotorMat.emissiveIntensity,
+          targetGlow,
+          6,
+          dt
         );
       }
 
-      if (!blockerTraffic && Math.random() < dt * 0.55 * r.aggression) {
-        desiredLane = THREE.MathUtils.lerp(minRivalSide + 0.15, maxRivalSide - 0.1, Math.random());
-      }
-
-      r.targetLaneX = THREE.MathUtils.clamp(desiredLane, minRivalSide, maxRivalSide);
-      const prevLane = r.laneX;
-      r.laneX = THREE.MathUtils.damp(r.laneX, r.targetLaneX, isCarMode ? 3.8 : 4.5, dt);
-      if (info.hasMedian) {
-        r.laneX = Math.min(r.laneX, -(rHalfW + 0.52));
-      }
-      r.speedMs = THREE.MathUtils.damp(r.speedMs, targetSpeedMs, 2.5, dt);
       r.distance += r.speedMs * dt;
-
-      // Hard longitudinal bumper guard so rivals never clip through traffic
-      if (
-        blockerTraffic &&
-        !blockerTraffic.isOncoming &&
-        !blockerTraffic.isWrongSide &&
-        Math.abs(blockerTraffic.laneX - r.laneX) < blockerTraffic.rig.halfWidth + rHalfW + 0.25
-      ) {
-        const minSep = blockerTraffic.rig.halfLength + rHalfL + 1.35;
-        if (blockerTraffic.distance - r.distance < minSep && blockerTraffic.distance > r.distance - 0.5) {
-          r.distance = blockerTraffic.distance - minSep;
-          r.speedMs = Math.min(r.speedMs, blockerTraffic.speedMs);
-        }
-      }
-
       const latVel = (r.laneX - prevLane) / Math.max(0.001, dt);
       r.leanAngle = THREE.MathUtils.damp(
         r.leanAngle,
-        THREE.MathUtils.clamp(-latVel * (isCarMode ? 0.015 : 0.06), isCarMode ? -0.055 : -0.42, isCarMode ? 0.055 : 0.42),
-        8,
+        THREE.MathUtils.clamp(
+          -latVel * (isCarMode ? 0.015 : 0.055) + _rSample.kappa * r.speedMs * (isCarMode ? 0.08 : 0.38),
+          isCarMode ? -0.06 : -0.52,
+          isCarMode ? 0.06 : 0.52
+        ),
+        8.5,
         dt
       );
+
+      // Doppler flyby audio when rival passes alongside player at speed delta
+      const relS = this.circuitTrack.wrapDeltaS(this.playerDistance, r.distance);
+      const prevRel = this.prevRivalRelS[i];
+      if ((prevRel > 0 && relS <= 0 && prevRel < 18) || (prevRel < 0 && relS >= 0 && prevRel > -18)) {
+        const relSpd = Math.abs(r.speedMs - this.playerSpeedMs) + 12;
+        const pan = THREE.MathUtils.clamp((r.laneX - this.playerLaneX) / 5.5, -0.95, 0.95);
+        this.audio.playDopplerFlyby(relSpd, pan);
+      }
+      this.prevRivalRelS[i] = relS;
     }
 
-    // Rival-vs-rival separation sized cleanly for motorcycles or full-width AI cars
+    // Rival-vs-rival separation (lateral nudge + longitudinal gap)
     for (let a = 0; a < this.rivals.length; a++) {
       for (let b = a + 1; b < this.rivals.length; b++) {
         const rA = this.rivals[a];
         const rB = this.rivals[b];
         const specA = BIKE_SPECS[isCarMode ? rA.carClass : rA.bikeClass];
         const specB = BIKE_SPECS[isCarMode ? rB.carClass : rB.bikeClass];
-        const minLat = specA.halfWidth + specB.halfWidth + 0.38;
+        const minLat = specA.halfWidth + specB.halfWidth + 0.42;
         const minLong = specA.halfLength + specB.halfLength + 1.65;
-        if (Math.abs(rA.laneX - rB.laneX) < minLat && Math.abs(rA.distance - rB.distance) < minLong) {
-          const rear = rA.distance < rB.distance ? rA : rB;
+        const dsAB = this.circuitTrack.wrapDeltaS(rA.distance, rB.distance);
+        if (Math.abs(rA.laneX - rB.laneX) < minLat && Math.abs(dsAB) < minLong) {
+          const rear = dsAB > 0 ? rA : rB;
           const front = rear === rA ? rB : rA;
           rear.distance = front.distance - minLong;
-          rear.speedMs = Math.min(rear.speedMs, front.speedMs);
+          rear.speedMs = Math.min(rear.speedMs, front.speedMs * 0.98);
         }
       }
     }
+  }
 
+  private syncRivalsVisuals(dt: number): void {
+    const isCarMode = BIKE_SPECS[this.selectedBike].category === 'car';
     const wheelRadius = isCarMode ? 0.36 : 0.32;
-    for (const r of this.rivals) {
-      const rAng = Math.atan(this.getRoadSlopeTangent(r.distance));
-      const rPitchAng = Math.atan(this.getRoadPitchTangent(r.distance));
-      const x = this.getRoadCenterX(r.distance) - playerCurveX + r.laneX * Math.cos(rAng);
-      const y = this.getRoadHeightY(r.distance) - playerY;
-      const z = -(r.distance - this.playerDistance) + r.laneX * Math.sin(rAng);
+    const pPos = this.activePlayerRig.root.position;
 
-      const visible = z < 16 && z > -245;
+    for (let i = 0; i < this.rivals.length; i++) {
+      const r = this.rivals[i];
+      this.circuitTrack.sampleAt(r.distance, _rSample);
+      const wx = _rSample.x + r.laneX * _rSample.rx;
+      const wy = _rSample.y + r.laneX * _rSample.ry;
+      const wz = _rSample.z + r.laneX * _rSample.rz;
+
+      const dx = wx - pPos.x;
+      const dy = wy - pPos.y;
+      const dz = wz - pPos.z;
+      const visible = dx * dx + dy * dy + dz * dz < 280 * 280;
       r.rig.root.visible = visible;
-      if (visible) {
-        r.rig.root.position.set(x, y, z);
-        r.rig.root.rotation.order = 'YXZ';
-        r.rig.root.rotation.y = -rAng;
-        r.rig.root.rotation.x = rPitchAng;
-        r.rig.leanGroup.rotation.z = r.leanAngle;
-        r.rig.riderTorsoPivot.rotation.z = isCarMode ? 0 : r.leanAngle * 0.25;
-        r.rig.frontWheel.rotation.x -= (r.speedMs / wheelRadius) * dt;
-        r.rig.rearWheel.rotation.x -= (r.speedMs / wheelRadius) * dt;
-        r.rig.headlightMat.emissiveIntensity = 0.25 + this.currentNightFactor * 2.2;
-        r.rig.taillightMat.emissiveIntensity = 0.55 + this.currentNightFactor * 1.9;
-        if (r.rig.roadLightSpread) {
-          const sMat = r.rig.roadLightSpread.material as THREE.MeshBasicMaterial;
-          sMat.opacity = this.currentNightFactor * 0.48;
-          r.rig.roadLightSpread.visible = this.currentNightFactor > 0.06;
-        }
-        if (r.rig.taillightRoadPool) {
-          (r.rig.taillightRoadPool.material as THREE.MeshBasicMaterial).opacity =
-            0.14 + this.currentNightFactor * 0.4;
-        }
+      if (!visible) continue;
 
-        const entry = standings.find((s) => s.id === r.id);
-        if (entry && entry.rank !== r.lastRankDrawn && r.rig.rankCanvas && r.rig.rankTexture) {
-          r.lastRankDrawn = entry.rank;
-          drawRankBadge(r.rig.rankCanvas, r.rig.rankTexture, entry.rank, r.name);
-        }
+      _vBasisRight.set(_rSample.rx, _rSample.ry, _rSample.rz);
+      _vBasisUp.set(_rSample.ux, _rSample.uy, _rSample.uz);
+      _vBasisFwd.set(-_rSample.tx, -_rSample.ty, -_rSample.tz);
+      _vRotMat.makeBasis(_vBasisRight, _vBasisUp, _vBasisFwd);
+      _vQuatB.setFromRotationMatrix(_vRotMat);
+
+      r.rig.root.position.set(wx, wy, wz);
+      r.rig.root.quaternion.copy(_vQuatB);
+      r.rig.leanGroup.rotation.z = r.leanAngle;
+      r.rig.riderTorsoPivot.rotation.z = isCarMode ? 0 : r.leanAngle * 0.25;
+      r.rig.frontWheel.rotation.x -= (r.speedMs / wheelRadius) * dt;
+      r.rig.rearWheel.rotation.x -= (r.speedMs / wheelRadius) * dt;
+      r.rig.headlightMat.emissiveIntensity = 0.25 + this.currentNightFactor * 2.2;
+      r.rig.taillightMat.emissiveIntensity =
+        0.55 + this.currentNightFactor * 1.9 + (r.rig.rotorMat ? r.rig.rotorMat.emissiveIntensity * 0.5 : 0);
+      if (r.rig.roadLightSpread) {
+        const sMat = r.rig.roadLightSpread.material as THREE.MeshBasicMaterial;
+        sMat.opacity = this.currentNightFactor * 0.48;
+        r.rig.roadLightSpread.visible = this.currentNightFactor > 0.06;
+      }
+      if (r.rig.taillightRoadPool) {
+        const tailOp = this.currentNightFactor * 0.34;
+        (r.rig.taillightRoadPool.material as THREE.MeshBasicMaterial).opacity = tailOp;
+        r.rig.taillightRoadPool.visible = tailOp > 0.02;
+      }
+
+      // Compute rank in-place with zero allocations
+      let aheadCount = this.playerDistance > r.distance ? 1 : 0;
+      for (let j = 0; j < this.rivals.length; j++) {
+        if (i !== j && this.rivals[j].distance > r.distance) aheadCount++;
+      }
+      const rank = 1 + aheadCount;
+      if (rank !== r.lastRankDrawn && r.rig.rankCanvas && r.rig.rankTexture) {
+        r.lastRankDrawn = rank;
+        drawRankBadge(r.rig.rankCanvas, r.rig.rankTexture, rank, r.name);
       }
     }
   }
@@ -7668,13 +8348,15 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
       const ang = Math.random() * Math.PI * 2;
       const spd = 3.5 + Math.random() * 10.5;
       const hot = Math.random();
+      const vx = Math.cos(ang) * spd - _pSample.tx * (4 + this.playerSpeedMs * 0.25);
+      const vz = Math.sin(ang) * spd - _pSample.tz * (4 + this.playerSpeedMs * 0.25);
       this.spawnSparkParticle(
         x + (Math.random() - 0.5) * 0.4,
         y + Math.random() * 0.35,
-        z + (Math.random() - 0.5) * 0.5,
-        Math.cos(ang) * spd,
+        z + (Math.random() - 0.5) * 0.4,
+        vx,
         2.5 + Math.random() * 6.8,
-        Math.sin(ang) * spd * 0.65 + 4 + this.playerSpeedMs * 0.25,
+        vz,
         1.0,
         0.55 + hot * 0.42,
         0.18 + hot * 0.22,
@@ -7694,25 +8376,29 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     const py = this.activePlayerRig.root.position.y;
     const pz = this.activePlayerRig.root.position.z;
     const spd = this.playerSpeedMs;
-    const rearZ = pz + (isCar ? 2.05 : 0.95);
-    const zone = this.getZoneInfoAt(this.playerDistance);
-    const biome = this.getBiomeAt(this.playerDistance);
-    const onShoulder = Math.abs(this.playerLaneX) > zone.halfWidth - spec.halfWidth - 1.35;
+    const rearOff = isCar ? 2.05 : 0.95;
+    const rxBase = px - _pSample.tx * rearOff;
+    const ryBase = py - _pSample.ty * rearOff;
+    const rzBase = pz - _pSample.tz * rearOff;
+    const onShoulder = Math.abs(this.playerLaneX) > this.circuitTrack.roadHalfWidth - 0.35;
 
-    // 1. Wet road tire spray plumes (single behind bike, twin behind cars)
+    // 1. Wet road tire spray plumes along reverse track tangent
     if (this.curWetRoad > 0.12 && spd > 7.5) {
       this.fxSprayAccum += dt * (18 + spd * 1.15) * this.curWetRoad;
       while (this.fxSprayAccum >= 1) {
         this.fxSprayAccum -= 1;
         const wheelOff = isCar ? (Math.random() > 0.5 ? -0.78 : 0.78) : 0;
+        const latJitter = (Math.random() - 0.5) * 0.18 + wheelOff;
         const shade = 0.72 + Math.random() * 0.18;
+        const backSpd = -(spd * 0.32 + 3.5 + Math.random() * 2.5);
+        const sideSpd = (Math.random() - 0.5) * 1.6 + this.curWindAdd * 0.25;
         this.spawnMistParticle(
-          px + wheelOff + (Math.random() - 0.5) * 0.18,
-          py + 0.14 + Math.random() * 0.12,
-          rearZ,
-          (Math.random() - 0.5) * 1.6 + this.curWindAdd * 0.25,
+          rxBase + _pSample.rx * latJitter,
+          ryBase + 0.14 + Math.random() * 0.12,
+          rzBase + _pSample.rz * latJitter,
+          _pSample.tx * backSpd + _pSample.rx * sideSpd,
           1.1 + Math.random() * 1.8 + spd * 0.03,
-          spd * 0.36 + 3.5 + Math.random() * 2.5,
+          _pSample.tz * backSpd + _pSample.rz * sideSpd,
           shade * 0.88,
           shade * 0.94,
           shade,
@@ -7722,52 +8408,49 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
       }
     }
 
-    // 2. Shoulder / Desert / District Gravel Dust Kick-Up & Heavy Braking Tire Puff
-    const isDustyBiome =
-      biome === 'desert' ||
-      biome === 'countryside' ||
-      biome === 'gujarat_kutch' ||
-      biome === 'ladakh_pangong' ||
-      biome === 'jaipur_pink';
-    const emitDust = (onShoulder || isDustyBiome || zone.zoneId === 'district_road') && spd > 7.5;
-    const emitBrake = brake && spd > 22;
-    if (emitDust || emitBrake) {
-      this.fxDustAccum += dt * (emitBrake ? 34 : (onShoulder ? 28 : 16) + spd * 0.55);
+    // 2. Shoulder gravel/dust & slip-angle/braking tire smoke
+    const emitSmoke = ((onShoulder || this.tireSlipRatio > 0.42 || brake) && spd > 9.5);
+    if (emitSmoke) {
+      this.fxDustAccum += dt * (this.tireSlipRatio > 0.45 ? 36 : onShoulder ? 28 : 22);
       while (this.fxDustAccum >= 1) {
         this.fxDustAccum -= 1;
         const wheelOff = isCar ? (Math.random() > 0.5 ? -0.78 : 0.78) : 0;
-        const r = emitBrake ? 0.8 : 0.82;
-        const g = emitBrake ? 0.8 : 0.62;
-        const b = emitBrake ? 0.84 : 0.36;
+        const latJitter = (Math.random() - 0.5) * 0.24 + wheelOff;
+        const isSmoke = !onShoulder;
+        const backSpd = -(spd * 0.28 + 2.8 + Math.random() * 2.0);
+        const sideSpd = (Math.random() - 0.5) * 2.0;
         this.spawnMistParticle(
-          px + wheelOff + (Math.random() - 0.5) * 0.24,
-          py + 0.12 + Math.random() * 0.12,
-          rearZ,
-          (Math.random() - 0.5) * 2.1 + this.curWindAdd * 0.22,
+          rxBase + _pSample.rx * latJitter,
+          ryBase + 0.12 + Math.random() * 0.12,
+          rzBase + _pSample.rz * latJitter,
+          _pSample.tx * backSpd + _pSample.rx * sideSpd,
           0.85 + Math.random() * 1.55,
-          spd * 0.32 + 3.0 + Math.random() * 2.2,
-          r,
-          g,
-          b,
-          (onShoulder ? 0.44 : 0.32) + Math.random() * 0.26,
-          0.44 + Math.random() * 0.34
+          _pSample.tz * backSpd + _pSample.rz * sideSpd,
+          isSmoke ? 0.84 : 0.74,
+          isSmoke ? 0.84 : 0.62,
+          isSmoke ? 0.88 : 0.42,
+          (onShoulder ? 0.44 : 0.34) + Math.random() * 0.26,
+          0.42 + Math.random() * 0.32
         );
       }
     }
 
-    // 3. Asphalt Xtreme Nitro / Boost Exhaust Flame Embers (Fiery Orange + Gold Core)
+    // 3. Nitro Exhaust Embers aligned to track reverse tangent
     if (this.isBoosting) {
       this.fxSparkAccum += dt * 50;
       while (this.fxSparkAccum >= 1) {
         this.fxSparkAccum -= 1;
         const hotGold = Math.random() > 0.4;
+        const latOff = isCar ? (Math.random() > 0.5 ? -0.45 : 0.45) : 0.22;
+        const backSpd = -(spd * 0.42 + 10.5 + Math.random() * 8);
+        const sideSpd = (Math.random() - 0.5) * 1.5;
         this.spawnSparkParticle(
-          px + (isCar ? (Math.random() > 0.5 ? -0.45 : 0.45) : 0.22),
-          py + (isCar ? 0.32 : 0.46),
-          rearZ + 0.22,
-          (Math.random() - 0.5) * 1.5,
+          rxBase - _pSample.tx * 0.22 + _pSample.rx * latOff,
+          ryBase + (isCar ? 0.32 : 0.46),
+          rzBase - _pSample.tz * 0.22 + _pSample.rz * latOff,
+          _pSample.tx * backSpd + _pSample.rx * sideSpd,
           0.25 + (Math.random() - 0.5) * 0.95,
-          spd * 0.46 + 10.5 + Math.random() * 8,
+          _pSample.tz * backSpd + _pSample.rz * sideSpd,
           1.0,
           hotGold ? 0.82 : 0.38,
           hotGold ? 0.24 : 0.05,
@@ -7843,13 +8526,6 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
   }
 
   private updateHornWaves(dt: number): void {
-    const pAng = Math.atan(this.getRoadSlopeTangent(this.playerDistance));
-    const pPitch = this.getRoadPitchTangent(this.playerDistance);
-    const rx = Math.cos(pAng);
-    const rz = Math.sin(pAng);
-    const fx = Math.sin(pAng);
-    const fz = -Math.cos(pAng);
-
     for (const w of this.hornWaves) {
       if (!w.active) continue;
       w.age += dt;
@@ -7863,9 +8539,9 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
       const fwdDist = 1.2 + progress * 16;
       w.mesh.scale.setScalar(scale);
       w.mesh.position.set(
-        this.playerLaneX * rx + fwdDist * fx,
-        0.28 + fwdDist * pPitch,
-        this.playerLaneX * rz + fwdDist * fz
+        _pSample.x + this.playerLaneX * _pSample.rx + fwdDist * _pSample.tx,
+        _pSample.y + 0.28 + this.playerLaneX * _pSample.ry + fwdDist * _pSample.ty,
+        _pSample.z + this.playerLaneX * _pSample.rz + fwdDist * _pSample.tz
       );
       (w.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - progress) * 0.72;
     }
@@ -7875,6 +8551,11 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     this.phase = 'gameover';
     this.playerSpeedMs = 0;
     this.audio.stopEngineImmediate();
+    if (status === 'victory') {
+      this.crowdEnergy = 1.0;
+      this.audio.playCrowdCheerBurst('finish', 1.0);
+    }
+    this.audio.updateCrowdAndCurb(false, 0, false, 0);
     const snap = this.buildHudSnapshot();
     this.onHudUpdate(snap);
     this.onGameOver(snap, status);
@@ -7985,14 +8666,16 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     }
     this.showroomSpot.castShadow = !this.isSoftwareGl && inShowroom;
 
-    if (inShowroom) {
+    if (inShowroom || this.phase === 'garage') {
       this.sunLight.target.position.set(0, 0.5, 0);
-      this.sunLight.position.set(0, 0.5, 0).addScaledVector(_sunPos, 20);
+      this.sunLight.position.set(0, 0.5, 0).addScaledVector(_sunPos, inShowroom ? 20 : 54);
     } else {
-      // Texel-aligned target ahead along the highway eliminates sub-texel shadow edge shimmer
-      const tx = Math.round(THREE.MathUtils.clamp(this.playerLaneX, -6, 6) * 2) * 0.5;
-      this.sunLight.target.position.set(tx, 0, -14);
-      this.sunLight.position.set(tx, 0, -14).addScaledVector(_sunPos, 54);
+      // Texel-aligned world target following the player around the closed-loop circuit
+      const tx = Math.round((_pSample.x + _pSample.tx * 12) * 2) * 0.5;
+      const ty = _pSample.y;
+      const tz = Math.round((_pSample.z + _pSample.tz * 12) * 2) * 0.5;
+      this.sunLight.target.position.set(tx, ty, tz);
+      this.sunLight.position.set(tx, ty, tz).addScaledVector(_sunPos, 54);
     }
 
     // Moon rises across opposite arc during dusk & night so drifting clouds visibly pass over it
@@ -8053,10 +8736,13 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     const lf = THREE.MathUtils.lerp(k0.lightFactor, k1.lightFactor, t);
     this.skyUniforms.uNightFactor.value = lf;
     this.currentNightFactor = THREE.MathUtils.clamp((lf - 0.16) / 0.58, 0, 1);
+    const baseEnvInt = inShowroom
+      ? 0.78
+      : THREE.MathUtils.lerp(0.32, 0.2, this.currentNightFactor);
     this.scene.environmentIntensity =
-      THREE.MathUtils.lerp(1.25, 0.72, this.currentNightFactor) *
-        THREE.MathUtils.lerp(1.0, 0.85, overcast * (1 - this.currentNightFactor * 0.5)) +
-      this.lightningFlash * 0.35;
+      baseEnvInt *
+        THREE.MathUtils.lerp(1.0, 0.82, overcast * (1 - this.currentNightFactor * 0.5)) +
+      this.lightningFlash * 0.22;
 
     // Soften and fade shadows under overcast skies, monsoon rain, dusk, and moonlight
     this.sunLight.shadow.intensity = THREE.MathUtils.clamp(
@@ -8184,7 +8870,6 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
 
   private buildHudSnapshot(): HudSnapshot {
     const spec = this.getEffectiveBikeSpec(this.selectedBike);
-    const zoneDef = ZONE_DEFINITIONS[this.currentZoneId];
     const standings = this.getStandings();
     const playerIdx = standings.findIndex((s) => s.isPlayer);
     const playerRank = playerIdx >= 0 ? standings[playerIdx].rank : 6;
@@ -8192,38 +8877,68 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     const rivalsBehind =
       playerIdx >= 0 && playerIdx < standings.length - 1 ? standings[playerIdx + 1] : null;
 
-    let wrongSideWarning = false;
-    let chowkWarning = false;
-    let cattleWarning = false;
-    let speedBreakerWarning = false;
+    const track = this.circuitTrack;
+    const minimapDots: MinimapDot[] = [];
+    let trackProgressRatio = 0;
+    if (track) {
+      track.sampleAt(this.playerDistance, _pSample);
+      const pMini = track.worldToMinimap(
+        _pSample.x + this.playerLaneX * _pSample.rx,
+        _pSample.z + this.playerLaneX * _pSample.rz
+      );
+      minimapDots.push({
+        id: 'player',
+        x: pMini.x,
+        y: pMini.y,
+        color: BIKE_SPECS[this.selectedBike].bodyColor,
+        isPlayer: true,
+      });
+      for (let i = 0; i < this.rivals.length; i++) {
+        const r = this.rivals[i];
+        track.sampleAt(r.distance, _rSample);
+        const rMini = track.worldToMinimap(
+          _rSample.x + r.laneX * _rSample.rx,
+          _rSample.z + r.laneX * _rSample.rz
+        );
+        minimapDots.push({
+          id: r.id,
+          x: rMini.x,
+          y: rMini.y,
+          color: r.color,
+        });
+      }
+      const lapProgressS = track.wrapS(this.playerDistance - track.startLineS);
+      trackProgressRatio = THREE.MathUtils.clamp(
+        lapProgressS / Math.max(1, track.trackLength),
+        0,
+        1
+      );
+    }
 
-    for (const t of this.traffic) {
-      const dz = t.distance - this.playerDistance;
-      if (dz > 0 && dz < 75) {
-        if (t.isWrongSide) wrongSideWarning = true;
-        if (t.isChowkEmerger && (t.chowkState === 'waiting' || t.chowkState === 'emerging')) {
-          chowkWarning = true;
-        }
-      }
-    }
-    for (const c of this.cattle) {
-      const dz = c.distance - this.playerDistance;
-      if (dz > 0 && dz < 60 && !c.startled) {
-        cattleWarning = true;
-      }
-    }
-    if (this.currentZoneId === 'district_road') {
-      const aheadBreaker = this.getZoneInfoAt(this.playerDistance + 26);
-      const nearBreaker = this.getZoneInfoAt(this.playerDistance + 12);
-      if (aheadBreaker.isBreakerSpot || nearBreaker.isBreakerSpot) {
-        speedBreakerWarning = true;
-      }
-    }
+    const trackCfg = track ? track.trackConfig : getTrackConfig(this.trackId);
+    const trackLen = track ? track.trackLength : 0;
+    const minimapPath = track ? track.minimapPath : '';
+    const modeCfg = getModeConfig(this.gameMode);
+    const countdownSec = Math.ceil(this.countdownTimer);
+    const countdownLabel =
+      this.countdownTimer > 0
+        ? countdownSec >= 3
+          ? '3'
+          : countdownSec === 2
+          ? '2'
+          : '1'
+        : this.goBannerTimer > 0
+        ? 'GO!'
+        : null;
 
     return {
       phase: this.phase,
       showroomOpen: this.showroomOpen,
       gameMode: this.gameMode,
+      trackId: this.trackId,
+      trackName: trackCfg.name,
+      countdownSec,
+      countdownLabel,
       careerStage: this.careerStage,
       targetDistanceMeters: this.targetDistanceMeters,
       timeRemainingSec: Math.max(0, this.timeRemainingSec),
@@ -8256,29 +8971,22 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
       overtakes: this.overtakes,
       hornYields: this.hornYields,
       zoneId: this.currentZoneId,
-      zoneName: zoneDef.name,
+      zoneName: `Sector ${this.sectorIndex}`,
       biomeId: this.currentBiomeId,
-      biomeName: BIOME_LABELS[this.currentBiomeId],
-      stateName: this.getStateAt(this.playerDistance).name,
-      stateKind: this.getStateAt(this.playerDistance).kind,
-      stateRegion: this.getStateAt(this.playerDistance).region,
-      stateCapital: this.getStateAt(this.playerDistance).capital,
-      stateHighway: this.getStateAt(this.playerDistance).highway,
-      majorPlace: this.getStateAt(this.playerDistance).majorPlace,
-      minorPlace: (() => {
-        const curSpan = this.getBiomeSpanAt(this.playerDistance);
-        const st = this.getStateAt(this.playerDistance);
-        if (!st.minorPlaces.length) return st.majorPlace;
-        const frac = THREE.MathUtils.clamp(
-          (this.playerDistance - curSpan.start) / Math.max(1, curSpan.end - curSpan.start),
-          0,
-          0.999
-        );
-        return st.minorPlaces[Math.floor(frac * st.minorPlaces.length)];
-      })(),
-      nextStateName: this.getNextStateAfter(this.playerDistance).shortName,
-      statesVisitedCount: this.enteredStateIds.size,
-      surfaceHint: BIOME_PHYSICS[this.currentBiomeId].surfaceHint,
+      biomeName: trackCfg.name,
+      stateName: trackCfg.region,
+      stateKind: 'state',
+      stateRegion: modeCfg.name,
+      stateCapital: trackCfg.tagline,
+      stateHighway: `S${this.sectorIndex}`,
+      majorPlace: `Lap ${this.lap}`,
+      minorPlace: trackLen > 0 ? `${(trackLen / 1000).toFixed(2)} km` : '—',
+      nextStateName: `S${(this.sectorIndex % 3) + 1}`,
+      statesVisitedCount: this.lap,
+      surfaceHint:
+        this.curWetRoad > 0.35
+          ? 'Damp Tarmac · Watch Braking Points'
+          : 'Rubbered Racing Groove · Peak Grip',
       seasonPreference: this.seasonPreference,
       seasonId: this.currentSeasonId,
       seasonName: SEASON_SPECS[this.currentSeasonId].name,
@@ -8294,15 +9002,35 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
       rivalsBehind,
       standings,
       dayTime: this.getDayTimeInfo(),
-      wrongSideWarning,
-      chowkWarning,
-      cattleWarning,
-      speedBreakerWarning,
+      wrongSideWarning: false,
+      chowkWarning: false,
+      cattleWarning: false,
+      speedBreakerWarning: false,
       lastEventText: this.lastEventText,
       lastEventTone: this.lastEventTone,
       runOutcome: this.lastRunOutcome,
       muted: this.audio.isMuted(),
       webglError: this.webglError,
+      lap: this.lap,
+      totalLaps: this.totalLaps,
+      lapTimeSec: this.lapTimeSec,
+      bestLapTimeSec: this.bestLapTimeSec,
+      lastLapTimeSec: this.lastLapTimeSec,
+      sectorIndex: this.sectorIndex,
+      sectorTimesSec: [this.sectorTimesSec[0], this.sectorTimesSec[1], this.sectorTimesSec[2]],
+      bestSectorTimesSec: [
+        this.bestSectorTimesSec[0],
+        this.bestSectorTimesSec[1],
+        this.bestSectorTimesSec[2],
+      ],
+      lapDeltaSec: this.lapDeltaSec,
+      tireTempC: Math.round(this.tireTempC),
+      tireSlipRatio: this.tireSlipRatio,
+      brakeTempRatio: this.brakeTempRatio,
+      trackProgressRatio,
+      draftStrength: this.draftStrength,
+      minimapPath,
+      minimapDots,
     };
   }
 
@@ -8319,6 +9047,12 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
     window.removeEventListener('resize', this.handleResize);
     if (this.renderer?.domElement) {
       this.renderer.domElement.removeEventListener('pointerdown', this.handlePointerDown);
+      this.renderer.domElement.removeEventListener('webglcontextlost', this.contextLostHandler);
+      this.renderer.domElement.removeEventListener('webglcontextrestored', this.contextRestoredHandler);
+      this.renderer.domElement.removeEventListener(
+        'webglcontextcreationerror',
+        this.contextCreationErrorHandler
+      );
     }
     window.removeEventListener('pointermove', this.handlePointerMove);
     window.removeEventListener('pointerup', this.handlePointerUp);
@@ -8326,6 +9060,10 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
 
     this.audio.dispose();
     this.textures?.dispose();
+    this.bloomPass?.dispose();
+    this.composer?.dispose();
+    this.bloomPass = null;
+    this.composer = null;
 
     if (this.scene) {
       this.scene.traverse((obj) => {
@@ -8337,6 +9075,10 @@ vec2 wRainRippleGrad(vec2 wp, float t) {
         }
       });
     }
-    this.renderer?.dispose();
+    if (this.renderer) {
+      const dom = this.renderer.domElement;
+      this.renderer.dispose();
+      dom.remove();
+    }
   }
 }

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import * as THREE from 'three';
 import { Flame, Gauge } from 'lucide-react';
+import { BIKES, MODES, TRACKS } from '../game/gameConfig';
 
 interface LoadingScreenProps {
   onComplete: () => void;
@@ -128,7 +129,9 @@ export const LoadingScreen: React.FC<LoadingScreenProps> = ({ onComplete }) => {
       <div className="mx-auto w-full max-w-5xl space-y-2">
         <div className="h-1.5 w-full xtreme-hazard opacity-75" />
         <div className="flex items-center justify-between text-xs text-slate-400">
-          <span>28 States · 8 Union Territories</span>
+          <span>
+            {TRACKS.length} Circuits · {BIKES.length} Vehicles · {MODES.length} Modes
+          </span>
           <span>Touch &amp; Keyboard Ready</span>
         </div>
       </div>

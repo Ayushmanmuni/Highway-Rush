@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import {
-  Building2,
   ChevronLeft,
   Cloud,
   CloudLightning,
@@ -16,32 +15,34 @@ import {
   Rainbow,
   RefreshCw,
   Route,
-  Signpost,
   Snowflake,
   Sun,
   Sunrise,
   Sunset,
   Timer,
   Trophy,
+  Waves,
   Wind,
 } from 'lucide-react';
+import { MODES, TRACKS } from '../game/gameConfig';
 import {
   BikeSpec,
   GameMode,
-  RoadZoneId,
   SeasonPreference,
+  TrackId,
   WeatherPhenomenonId,
 } from '../game/types';
 
 interface ModeSelectScreenProps {
   initialMode?: GameMode;
+  initialTrack?: TrackId;
   initialSeason?: SeasonPreference;
   initialWeather?: WeatherPhenomenonId;
   careerStage: number;
   currentBike: BikeSpec;
   onStartRace: (
     mode: GameMode,
-    roadType: RoadZoneId,
+    trackId: TrackId,
     timeOfDay: number,
     season: SeasonPreference,
     weather: WeatherPhenomenonId
@@ -49,67 +50,17 @@ interface ModeSelectScreenProps {
   onBack: () => void;
 }
 
-const MODES: {
-  id: GameMode;
-  name: string;
-  desc: string;
-  tag: string;
-  Icon: React.ComponentType<{ className?: string }>;
-}[] = [
-  {
-    id: 'stage',
-    name: 'Career Stage',
-    desc: 'Finish top 3 before the target rally arch to unlock higher stages and bonus credits.',
-    tag: 'Career Progression',
-    Icon: Trophy,
-  },
-  {
-    id: 'endless',
-    name: 'Endless Rush',
-    desc: 'Infinite highway & dirt-shoulder run across all Indian corridors. Checkpoints restore armor.',
-    tag: 'Endurance Run',
-    Icon: InfinityIcon,
-  },
-  {
-    id: 'time_attack',
-    name: '90s Sprint',
-    desc: 'Beat the 90-second countdown. Thread near-misses and clean overtakes for peak score.',
-    tag: 'Time Attack',
-    Icon: Timer,
-  },
-];
+function getModeIcon(mode: GameMode) {
+  if (mode === 'stage') return Trophy;
+  if (mode === 'endless') return InfinityIcon;
+  return Timer;
+}
 
-const ROADS: {
-  id: RoadZoneId;
-  name: string;
-  desc: string;
-  Icon: React.ComponentType<{ className?: string }>;
-}[] = [
-  {
-    id: 'national_highway',
-    name: 'National Highway',
-    desc: 'Wide 4-lane divided expressway built for flat-out speed.',
-    Icon: Route,
-  },
-  {
-    id: 'state_highway',
-    name: 'State Highway',
-    desc: 'Undivided 2-way corridor with oncoming trucks and sweeping bends.',
-    Icon: Mountain,
-  },
-  {
-    id: 'district_road',
-    name: 'District & Dirt Verge',
-    desc: 'Dusty gravel shoulders, speed breakers, village junctions, and cattle.',
-    Icon: Signpost,
-  },
-  {
-    id: 'marketplace',
-    name: 'City Bazaar',
-    desc: 'Tight urban gaps packed with auto-rickshaws and street traffic.',
-    Icon: Building2,
-  },
-];
+function getTrackIcon(trackId: TrackId) {
+  if (trackId === 'mountain_ghat_switchbacks') return Mountain;
+  if (trackId === 'coastal_bay_gp') return Waves;
+  return Route;
+}
 
 const SEASONS: {
   id: SeasonPreference;
@@ -150,7 +101,8 @@ const TIMES: {
 ];
 
 export const ModeSelectScreen: React.FC<ModeSelectScreenProps> = ({
-  initialMode = 'stage',
+  initialMode = MODES[0].id,
+  initialTrack = TRACKS[0].id,
   initialSeason = 'auto',
   initialWeather = 'auto',
   careerStage,
@@ -159,13 +111,13 @@ export const ModeSelectScreen: React.FC<ModeSelectScreenProps> = ({
   onBack,
 }) => {
   const [selectedMode, setSelectedMode] = useState<GameMode>(initialMode);
-  const [selectedRoad, setSelectedRoad] = useState<RoadZoneId>('national_highway');
+  const [selectedTrack, setSelectedTrack] = useState<TrackId>(initialTrack);
   const [selectedSeason, setSelectedSeason] = useState<SeasonPreference>(initialSeason);
   const [selectedWeather, setSelectedWeather] = useState<WeatherPhenomenonId>(initialWeather);
   const [selectedTime, setSelectedTime] = useState<number>(8.0);
 
   const selectedModeObj = MODES.find((m) => m.id === selectedMode) ?? MODES[0];
-  const selectedRoadObj = ROADS.find((r) => r.id === selectedRoad) ?? ROADS[0];
+  const selectedTrackObj = TRACKS.find((t) => t.id === selectedTrack) ?? TRACKS[0];
 
   return (
     <div className="fixed inset-0 z-40 flex flex-col justify-between bg-[#0b0d12]/94 p-4 sm:p-6 md:p-8 text-white select-none overflow-y-auto nitro-scroll">
@@ -185,7 +137,7 @@ export const ModeSelectScreen: React.FC<ModeSelectScreenProps> = ({
 
           <div className="min-w-0">
             <h1 className="font-display text-xl sm:text-3xl font-bold italic uppercase tracking-wide text-white truncate">
-              Event Setup
+              Circuit &amp; Mode
             </h1>
             <p className="text-xs text-slate-400 truncate">
               Ride: {currentBike.name} · Stage {careerStage}
@@ -197,7 +149,7 @@ export const ModeSelectScreen: React.FC<ModeSelectScreenProps> = ({
           <Cloud className="h-4 w-4 text-orange-400" />
           <span>{selectedModeObj.name}</span>
           <span aria-hidden="true" className="text-slate-600">·</span>
-          <span className="text-amber-300">{selectedRoadObj.name}</span>
+          <span className="text-amber-300">{selectedTrackObj.name}</span>
         </div>
       </header>
 
@@ -211,7 +163,7 @@ export const ModeSelectScreen: React.FC<ModeSelectScreenProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
             {MODES.map((m) => {
               const active = selectedMode === m.id;
-              const Icon = m.Icon;
+              const Icon = getModeIcon(m.id);
               return (
                 <button
                   key={m.id}
@@ -232,14 +184,14 @@ export const ModeSelectScreen: React.FC<ModeSelectScreenProps> = ({
                       <Icon className="h-5 w-5 skew-x-12" />
                     </div>
                     <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                      {m.tag}
+                      {m.shortTag}
                     </span>
                   </div>
                   <div>
                     <h3 className="font-display text-lg font-bold uppercase tracking-wide text-white">
                       {m.name}
                     </h3>
-                    <p className="mt-1 text-xs leading-relaxed text-slate-300">{m.desc}</p>
+                    <p className="mt-1 text-xs leading-relaxed text-slate-300">{m.description}</p>
                   </div>
                 </button>
               );
@@ -247,39 +199,46 @@ export const ModeSelectScreen: React.FC<ModeSelectScreenProps> = ({
           </div>
         </section>
 
-        {/* 2. Starting Highway Zone */}
+        {/* 2. Circuit Track Selection (Synced from gameConfig.TRACKS) */}
         <section className="space-y-2.5">
           <h2 className="font-display text-xs font-bold uppercase tracking-[0.2em] text-amber-400">
-            02. Starting Corridor
+            02. Select Circuit ({TRACKS.length} Tracks)
           </h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            {ROADS.map((r) => {
-              const active = selectedRoad === r.id;
-              const Icon = r.Icon;
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {TRACKS.map((t) => {
+              const active = selectedTrack === t.id;
+              const Icon = getTrackIcon(t.id);
               return (
                 <button
-                  key={r.id}
+                  key={t.id}
                   type="button"
-                  onClick={() => setSelectedRoad(r.id)}
-                  className={`nitro-chamfer-sm border p-3.5 text-left transition-all flex flex-col gap-2.5 ${
+                  onClick={() => setSelectedTrack(t.id)}
+                  className={`nitro-chamfer-sm border p-3.5 text-left transition-all flex flex-col justify-between gap-2.5 ${
                     active
                       ? 'border-amber-400 bg-amber-500/15 shadow-[0_8px_24px_rgba(245,158,11,0.2)]'
                       : 'border-white/12 bg-[#131720]/90 hover:border-white/30'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <Icon className={`h-5 w-5 ${active ? 'text-amber-300' : 'text-slate-400'}`} />
-                    {active && (
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
-                        Selected
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Icon className={`h-5 w-5 shrink-0 ${active ? 'text-amber-300' : 'text-slate-400'}`} />
+                      <span className="truncate text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                        {t.region}
                       </span>
-                    )}
+                    </div>
+                    <span
+                      className={`text-[10px] font-bold uppercase tracking-wider shrink-0 ${
+                        active ? 'text-amber-300' : 'text-slate-400'
+                      }`}
+                    >
+                      {t.difficulty}
+                    </span>
                   </div>
                   <div>
                     <h3 className="font-display text-sm sm:text-base font-bold uppercase text-white">
-                      {r.name}
+                      {t.name}
                     </h3>
-                    <p className="mt-0.5 text-xs leading-snug text-slate-300">{r.desc}</p>
+                    <p className="mt-0.5 text-xs leading-snug text-slate-300">{t.description}</p>
                   </div>
                 </button>
               );
@@ -380,7 +339,7 @@ export const ModeSelectScreen: React.FC<ModeSelectScreenProps> = ({
         <div className="text-xs text-slate-300 text-center sm:text-left">
           <span className="font-semibold text-white">{selectedModeObj.name}</span>
           <span aria-hidden="true" className="mx-2 text-slate-600">·</span>
-          <span>{selectedRoadObj.name}</span>
+          <span>{selectedTrackObj.name}</span>
           <span aria-hidden="true" className="mx-2 text-slate-600">·</span>
           <span>{SEASONS.find((s) => s.id === selectedSeason)?.label}</span>
           <span aria-hidden="true" className="mx-2 text-slate-600">·</span>
@@ -390,7 +349,7 @@ export const ModeSelectScreen: React.FC<ModeSelectScreenProps> = ({
         <button
           type="button"
           onClick={() =>
-            onStartRace(selectedMode, selectedRoad, selectedTime, selectedSeason, selectedWeather)
+            onStartRace(selectedMode, selectedTrack, selectedTime, selectedSeason, selectedWeather)
           }
           className="flex h-13 w-full sm:w-auto items-center justify-center gap-3 px-10 -skew-x-12 bg-gradient-to-r from-red-600 via-orange-500 to-amber-400 hover:from-orange-500 hover:to-amber-300 text-slate-950 shadow-[0_12px_32px_rgba(255,85,0,0.42)] border border-amber-200/70 transition-all hover:-translate-y-0.5 active:translate-y-0 whitespace-nowrap shrink-0"
         >

@@ -6,16 +6,20 @@ import {
   Flag,
   Music,
   Play,
+  Route,
   Settings,
   Trophy,
   VolumeX,
   Wrench,
 } from 'lucide-react';
 import { getRiderLevelInfo } from '../game/constants';
-import { BikeSpec } from '../game/types';
+import { getModeConfig, getTrackConfig } from '../game/gameConfig';
+import { BikeSpec, ModeConfig, TrackConfig } from '../game/types';
 
 interface HomeScreenProps {
   currentBike: BikeSpec;
+  currentTrack?: TrackConfig;
+  currentMode?: ModeConfig;
   coins: number;
   xp: number;
   careerStage: number;
@@ -23,6 +27,7 @@ interface HomeScreenProps {
   musicEnabled: boolean;
   onToggleMusic: () => void;
   onPlay: () => void;
+  onModes?: () => void;
   onGarage: () => void;
   onSettings: () => void;
   onStats: () => void;
@@ -30,6 +35,8 @@ interface HomeScreenProps {
 
 export const HomeScreen: React.FC<HomeScreenProps> = ({
   currentBike,
+  currentTrack,
+  currentMode,
   coins,
   xp,
   careerStage,
@@ -37,12 +44,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   musicEnabled,
   onToggleMusic,
   onPlay,
+  onModes,
   onGarage,
   onSettings,
   onStats,
 }) => {
   const levelInfo = getRiderLevelInfo(xp);
   const isCar = currentBike.category === 'car';
+  const trackCfg = currentTrack ?? getTrackConfig();
+  const modeCfg = currentMode ?? getModeConfig();
 
   return (
     <div className="pointer-events-none fixed inset-0 z-30 flex flex-col justify-between p-4 sm:p-6 md:p-8 text-white select-none">
@@ -127,7 +137,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             <div className="inline-flex items-center gap-2 mb-1">
               <span className="h-2 w-6 xtreme-hazard" aria-hidden="true" />
               <p className="text-xs font-bold uppercase tracking-[0.22em] text-orange-400">
-                All-India Off-Road &amp; Highway Circuit
+                {trackCfg.name} · {modeCfg.name}
               </p>
             </div>
             <h1 className="font-display text-4xl sm:text-5xl md:text-6xl font-bold italic uppercase leading-[0.92] tracking-tight text-white drop-shadow-[0_6px_24px_rgba(0,0,0,0.9)]">
@@ -166,7 +176,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
         {/* Bottom-Right: Asphalt Xtreme Skewed Arcade Dock */}
         <div className="flex flex-col sm:flex-row sm:items-end gap-3 w-full lg:w-auto">
-          <div className="grid grid-cols-3 sm:flex items-center gap-2.5">
+          <div className="grid grid-cols-2 sm:flex items-center gap-2.5">
             <button
               type="button"
               onClick={onGarage}
@@ -177,6 +187,19 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 Garage
               </span>
             </button>
+
+            {onModes && (
+              <button
+                type="button"
+                onClick={onModes}
+                className="group flex h-12 sm:h-14 items-center justify-center gap-2 px-4 sm:px-5 -skew-x-12 border border-white/18 bg-[#131720]/92 hover:border-orange-400/80 hover:bg-[#1a202c] transition-all active:scale-95 whitespace-nowrap shrink-0"
+              >
+                <Route className="h-4 w-4 skew-x-12 text-orange-300 group-hover:text-amber-200" />
+                <span className="skew-x-12 font-display text-xs sm:text-sm font-bold uppercase tracking-wider text-white">
+                  Mode
+                </span>
+              </button>
+            )}
 
             <button
               type="button"

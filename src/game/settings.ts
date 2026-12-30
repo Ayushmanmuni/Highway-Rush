@@ -20,7 +20,7 @@ const DEFAULT_SETTINGS: GameSettings = {
   sfxVolume: 0.9,
   steeringSensitivity: 1.0,
   controlMode: 'auto',
-  graphicsQuality: 'high',
+  graphicsQuality: 'medium',
   shadows: true,
   showFps: false,
   speedUnit: 'kmh',

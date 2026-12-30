@@ -180,6 +180,7 @@ export interface BikeRig {
   taillightRoadPool?: THREE.Mesh;
   headlightSpot?: THREE.SpotLight;
   exhaustFlame?: THREE.Mesh;
+  rotorMat?: THREE.MeshStandardMaterial;
   rankSprite?: THREE.Sprite;
   rankCanvas?: HTMLCanvasElement;
   rankTexture?: THREE.CanvasTexture;
@@ -281,36 +282,36 @@ export function buildMotorcycleModel(
   const paintColor = overrideColor ?? spec.bodyColor;
   const paintMat = new THREE.MeshPhysicalMaterial({
     color: paintColor,
-    metalness: 0.85,
-    roughness: 0.08,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.02,
-    reflectivity: 1.0,
-    envMapIntensity: 2.2,
+    metalness: 0.76,
+    roughness: 0.14,
+    clearcoat: 0.85,
+    clearcoatRoughness: 0.08,
+    reflectivity: 0.85,
+    envMapIntensity: 0.85,
   });
   const accentMat = new THREE.MeshStandardMaterial({
     color: spec.accentColor,
-    metalness: 0.65,
-    roughness: 0.22,
-    envMapIntensity: 1.8,
+    metalness: 0.6,
+    roughness: 0.26,
+    envMapIntensity: 0.75,
   });
   const frameMat = new THREE.MeshStandardMaterial({
     color: 0x18212f,
-    metalness: 0.92,
-    roughness: 0.18,
-    envMapIntensity: 1.8,
+    metalness: 0.86,
+    roughness: 0.26,
+    envMapIntensity: 0.75,
   });
   const alloyMat = new THREE.MeshStandardMaterial({
     color: 0x64748b,
-    metalness: 0.95,
-    roughness: 0.12,
-    envMapIntensity: 2.0,
+    metalness: 0.9,
+    roughness: 0.18,
+    envMapIntensity: 0.88,
   });
   const chromeMat = new THREE.MeshStandardMaterial({
     color: 0xe2e8f0,
-    metalness: 1.0,
-    roughness: 0.02,
-    envMapIntensity: 2.5,
+    metalness: 0.96,
+    roughness: 0.08,
+    envMapIntensity: 1.05,
   });
   const goldForkMat = new THREE.MeshStandardMaterial({
     color: 0xd4a024,
@@ -375,6 +376,13 @@ export function buildMotorcycleModel(
     emissiveIntensity: 0.65,
     roughness: 0.2,
   });
+  const rotorMat = new THREE.MeshStandardMaterial({
+    color: 0x475569,
+    metalness: 0.85,
+    roughness: 0.28,
+    emissive: 0xff3b00,
+    emissiveIntensity: 0,
+  });
 
   // 1. Multi-Spoke Alloy / Wire-Spoke Wheels, Pinstripe & Floating Brake Rotors
   const wheelRadius = spec.id === 'cruiser' ? 0.34 : 0.32;
@@ -407,7 +415,7 @@ export function buildMotorcycleModel(
 
     const discSides = isFront && spec.id === 'sport' ? [-0.052, 0.052] : isFront ? [-0.048] : [0.048];
     discSides.forEach((dx) => {
-      const disc = new THREE.Mesh(discGeo, chromeMat);
+      const disc = new THREE.Mesh(discGeo, rotorMat);
       disc.position.x = dx;
       const carrier = new THREE.Mesh(innerDiscGeo, spec.id === 'sport' ? goldForkMat : frameMat);
       carrier.position.x = dx;
@@ -1185,6 +1193,7 @@ export function buildMotorcycleModel(
     taillightRoadPool,
     headlightSpot,
     exhaustFlame,
+    rotorMat,
     rankSprite,
     rankCanvas,
     rankTexture,
@@ -1223,40 +1232,40 @@ export function buildPlayerCarModel(
   const paintColor = overrideColor ?? spec.bodyColor;
   const paintMat = new THREE.MeshPhysicalMaterial({
     color: paintColor,
-    metalness: 0.85,
-    roughness: 0.08,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.02,
-    reflectivity: 1.0,
-    envMapIntensity: 2.2,
+    metalness: 0.76,
+    roughness: 0.14,
+    clearcoat: 0.85,
+    clearcoatRoughness: 0.08,
+    reflectivity: 0.85,
+    envMapIntensity: 0.85,
   });
   const trimMat = new THREE.MeshStandardMaterial({
     color: 0x111827,
-    roughness: 0.35,
-    metalness: 0.75,
-    envMapIntensity: 1.5,
+    roughness: 0.42,
+    metalness: 0.65,
+    envMapIntensity: 0.65,
   });
   const alloyMat = new THREE.MeshStandardMaterial({
     color: 0xd1d5db,
-    metalness: 0.95,
-    roughness: 0.12,
-    envMapIntensity: 2.0,
+    metalness: 0.9,
+    roughness: 0.18,
+    envMapIntensity: 0.88,
   });
   const accentMat = new THREE.MeshStandardMaterial({
     color: spec.accentColor,
-    metalness: 0.65,
-    roughness: 0.22,
-    envMapIntensity: 1.8,
+    metalness: 0.6,
+    roughness: 0.26,
+    envMapIntensity: 0.75,
   });
   const glassMat = new THREE.MeshPhysicalMaterial({
     color: 0x0b1220,
-    roughness: 0.02,
-    metalness: 0.3,
-    clearcoat: 1.0,
+    roughness: 0.06,
+    metalness: 0.25,
+    clearcoat: 0.85,
     transmission: 0.92,
     transparent: true,
     opacity: 0.75,
-    envMapIntensity: 2.2,
+    envMapIntensity: 0.95,
   });
   const headlightMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -1269,6 +1278,13 @@ export function buildPlayerCarModel(
     emissive: 0xdc2626,
     emissiveIntensity: 0.65,
     roughness: 0.2,
+  });
+  const rotorMat = new THREE.MeshStandardMaterial({
+    color: 0x475569,
+    metalness: 0.86,
+    roughness: 0.26,
+    emissive: 0xff3b00,
+    emissiveIntensity: 0,
   });
 
   // Sculpted car body silhouette per class
@@ -1387,16 +1403,18 @@ export function buildPlayerCarModel(
   const rearWheel = new THREE.Group();
   rearWheel.position.set(0, wheelR, rearAxleZ);
 
+  const rotorDiscGeo = new THREE.CylinderGeometry(wheelR * 0.48, wheelR * 0.48, wheelW * 0.42, 16).rotateZ(Math.PI / 2);
   const makeCarWheel = (wx: number) => {
     const wg = new THREE.Group();
     wg.position.set(wx, 0, 0);
     const tire = new THREE.Mesh(new THREE.CylinderGeometry(wheelR, wheelR, wheelW, 18).rotateZ(Math.PI / 2), trimMat);
     tire.castShadow = true;
     const rim = new THREE.Mesh(new THREE.CylinderGeometry(wheelR * 0.62, wheelR * 0.62, wheelW + 0.02, 12).rotateZ(Math.PI / 2), alloyMat);
+    const rotorDisc = new THREE.Mesh(rotorDiscGeo, rotorMat);
     const spokeA = new THREE.Mesh(new THREE.BoxGeometry(wheelW + 0.035, wheelR * 1.12, 0.045), trimMat);
     const spokeB = new THREE.Mesh(new THREE.BoxGeometry(wheelW + 0.035, 0.045, wheelR * 1.12), trimMat);
     const centerCap = new THREE.Mesh(new THREE.CylinderGeometry(wheelR * 0.2, wheelR * 0.2, wheelW + 0.04, 10).rotateZ(Math.PI / 2), accentMat);
-    wg.add(tire, rim, spokeA, spokeB, centerCap);
+    wg.add(tire, rim, rotorDisc, spokeA, spokeB, centerCap);
     return wg;
   };
   frontWheel.add(makeCarWheel(-wheelTrack), makeCarWheel(wheelTrack));
@@ -1526,6 +1544,7 @@ export function buildPlayerCarModel(
     taillightRoadPool,
     headlightSpot,
     exhaustFlame,
+    rotorMat,
     rankSprite,
     rankCanvas,
     rankTexture,

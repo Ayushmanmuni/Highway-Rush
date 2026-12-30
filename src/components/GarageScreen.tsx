@@ -13,14 +13,13 @@ import {
   Zap,
 } from 'lucide-react';
 import {
-  BIKE_ORDER,
-  BIKE_SPECS,
   LIVERIES,
   LIVERY_ORDER,
   UPGRADE_DEFS,
   UPGRADE_MAX_LEVEL,
   getUpgradeCost,
 } from '../game/constants';
+import { BIKES, getBikeConfig } from '../game/gameConfig';
 import { BikeClassId, BikeUpgradeLevels, LiveryId, UpgradeStatKey } from '../game/types';
 
 interface GarageScreenProps {
@@ -104,14 +103,14 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({
   const [activeTab, setActiveTab] = useState<'specs' | 'paint' | 'upgrades'>('specs');
   const [categoryFilter, setCategoryFilter] = useState<'all' | 'bike' | 'car'>('all');
 
-  const activeSpec = BIKE_SPECS[currentBikeId];
+  const activeSpec = getBikeConfig(currentBikeId);
   const isCar = activeSpec.category === 'car';
   const isUnlocked = unlockedBikes.includes(currentBikeId);
   const upgrades = bikeUpgrades[currentBikeId] || { engine: 0, handling: 0, brakes: 0, armor: 0 };
-  const unlockCost = 2500;
+  const unlockCost = activeSpec.unlockCost || 2500;
 
   const filteredVehicles = useMemo(() => {
-    return BIKE_ORDER.map((id) => BIKE_SPECS[id]).filter((spec) =>
+    return BIKES.filter((spec) =>
       categoryFilter === 'all' ? true : spec.category === categoryFilter
     );
   }, [categoryFilter]);

@@ -14,7 +14,8 @@ import { PauseOverlay } from './components/PauseOverlay';
 import { RaceHud } from './components/RaceHud';
 import { SettingsScreen } from './components/SettingsScreen';
 import { StatsRecordsModal } from './components/StatsRecordsModal';
-import { BIKE_SPECS, START_HOUR_24, TIME_ATTACK_DURATION_SEC, getStageTargetMeters } from './game/constants';
+import { START_HOUR_24, TIME_ATTACK_DURATION_SEC, getStageTargetMeters } from './game/constants';
+import { BIKES, MODES, TRACKS, getBikeConfig, getModeConfig, getTrackConfig } from './game/gameConfig';
 import {
   CustomMusicPlayer,
   CustomMusicState,
@@ -34,6 +35,7 @@ import {
   updatePreferredBike,
   updatePreferredMode,
   updatePreferredSeason,
+  updatePreferredTrack,
   updatePreferredWeather,
 } from './game/storage';
 import {
@@ -42,10 +44,10 @@ import {
   HudSnapshot,
   LiveryId,
   PersonalRecords,
-  RoadZoneId,
   RunOutcome,
   SeasonPreference,
   TouchInputState,
+  TrackId,
   UpgradeStatKey,
   WeatherPhenomenonId,
 } from './game/types';
@@ -53,7 +55,11 @@ import {
 const INITIAL_HUD: HudSnapshot = {
   phase: 'garage',
   showroomOpen: false,
-  gameMode: 'stage',
+  gameMode: MODES[0].id,
+  trackId: TRACKS[0].id,
+  trackName: TRACKS[0].name,
+  countdownSec: 0,
+  countdownLabel: null,
   careerStage: 1,
   targetDistanceMeters: getStageTargetMeters(1),
   timeRemainingSec: TIME_ATTACK_DURATION_SEC,
@@ -129,6 +135,22 @@ const INITIAL_HUD: HudSnapshot = {
   runOutcome: null,
   muted: false,
   webglError: null,
+  lap: 1,
+  totalLaps: 3,
+  lapTimeSec: 0,
+  bestLapTimeSec: null,
+  lastLapTimeSec: null,
+  sectorIndex: 1,
+  sectorTimesSec: [null, null, null],
+  bestSectorTimesSec: [null, null, null],
+  lapDeltaSec: null,
+  tireTempC: 72,
+  tireSlipRatio: 0,
+  brakeTempRatio: 0,
+  trackProgressRatio: 0,
+  draftStrength: 0,
+  minimapPath: '',
+  minimapDots: [],
 };
 
 type AppScreen = 'loading' | 'home' | 'garage' | 'modes' | 'settings' | 'stats' | 'playing' | 'paused' | 'gameover';
@@ -153,14 +175,19 @@ export default function App() {
   const [settingsReturnTo, setSettingsReturnTo] = useState<'home' | 'paused'>('home');
   const [customColor, setCustomColor] = useState<number | null>(null);
   const [fpsValue, setFpsValue] = useState<number>(60);
+  const [dismissWebglError, setDismissWebglError] = useState(false);
+  const [engineRetryKey, setEngineRetryKey] = useState(0);
 
   const [hud, setHud] = useState<HudSnapshot>(() => {
     const recs = loadPersonalRecords();
+    const tCfg = getTrackConfig(recs.preferredTrack);
     return {
       ...INITIAL_HUD,
       selectedBike: recs.preferredBike,
       selectedLivery: recs.bikeLiveries[recs.preferredBike] ?? 'factory',
       gameMode: recs.preferredMode,
+      trackId: tCfg.id,
+      trackName: tCfg.name,
       careerStage: recs.careerStage,
       targetDistanceMeters: recs.preferredMode === 'stage' ? getStageTargetMeters(recs.careerStage) : 0,
       seasonPreference: recs.preferredSeason,
@@ -256,8 +283,10 @@ export default function App() {
   useEffect(() => {
     const container = mountRef.current;
     if (!container) return;
+    if (engineRef.current) return;
 
     const recs = loadPersonalRecords();
+    const initialSettings = loadGameSettings();
     const engine = new HighwayEngine(
       container,
       recs.preferredBike,
@@ -269,20 +298,23 @@ export default function App() {
         setRecords(result.records);
         engine.setCareerStage(result.records.careerStage);
         engine.setRunOutcome(result.outcome);
-      }
+      },
+      initialSettings.graphicsQuality,
+      initialSettings.shadows
     );
     engine.setSeasonPreference(recs.preferredSeason);
     engine.setWeatherPhenomenon(recs.preferredWeather);
     engine.setGameMode(recs.preferredMode, recs.careerStage);
+    engine.setTrack(recs.preferredTrack);
     engine.setBikeUpgrades(recs.bikeUpgrades);
     engine.setBikeLiveries(recs.bikeLiveries);
-    engine.setSteeringSensitivity(settings.steeringSensitivity);
-    engine.setShadowsEnabled(settings.shadows);
-    engine.setGraphicsQuality(settings.graphicsQuality);
-    engine.setAudioMix(settings.masterVolume, settings.sfxVolume);
+    engine.setSteeringSensitivity(initialSettings.steeringSensitivity);
+    engine.setShadowsEnabled(initialSettings.shadows);
+    engine.setGraphicsQuality(initialSettings.graphicsQuality);
+    engine.setAudioMix(initialSettings.masterVolume, initialSettings.sfxVolume);
     engine.setMusicMix(
-      settings.musicEnabled,
-      settings.musicVolume * settings.masterVolume,
+      initialSettings.musicEnabled,
+      initialSettings.musicVolume * initialSettings.masterVolume,
       false,
       false
     );
@@ -292,7 +324,7 @@ export default function App() {
       engine.dispose();
       engineRef.current = null;
     };
-  }, []);
+  }, [engineRetryKey]);
 
   const handleSelectBike = (bikeId: BikeClassId) => {
     const updated = updatePreferredBike(bikeId);
@@ -303,18 +335,19 @@ export default function App() {
 
   const handleStartRaceWithSetup = (
     mode: GameMode,
-    roadType: RoadZoneId,
+    trackId: TrackId,
     timeOfDay: number,
     season: SeasonPreference,
     weather: WeatherPhenomenonId
   ) => {
     engineRef.current?.unlockAudio();
     updatePreferredMode(mode);
+    updatePreferredTrack(trackId);
     updatePreferredSeason(season);
     const updated = updatePreferredWeather(weather);
     setRecords(updated);
     engineRef.current?.setGameMode(mode, updated.careerStage);
-    engineRef.current?.setPreferredRoadZone(roadType);
+    engineRef.current?.setTrack(trackId);
     engineRef.current?.setPreferredTimeOfDay(timeOfDay);
     engineRef.current?.setSeasonPreference(season);
     engineRef.current?.setWeatherPhenomenon(weather);
@@ -326,6 +359,10 @@ export default function App() {
       musicPlayerRef.current.play();
     } else {
       musicPlayerRef.current?.pause();
+    }
+    if (hud.webglError) {
+      setDismissWebglError(false);
+      return;
     }
     engineRef.current?.startRace();
     setAppScreen('playing');
@@ -430,7 +467,8 @@ export default function App() {
       xp: 0,
       careerStage: 1,
       preferredBike: 'commuter',
-      preferredMode: 'stage',
+      preferredMode: MODES[0].id,
+      preferredTrack: TRACKS[0].id,
       preferredSeason: 'auto',
       preferredWeather: 'auto',
       bikeUpgrades: records.bikeUpgrades,
@@ -441,6 +479,7 @@ export default function App() {
     savePersonalRecords(fresh);
     setRecords(fresh);
     engineRef.current?.selectBike('commuter');
+    engineRef.current?.setTrack(TRACKS[0].id);
     engineRef.current?.setCareerStage(1);
   };
 
@@ -456,15 +495,44 @@ export default function App() {
       {/* 3D WebGL Viewport */}
       <div ref={mountRef} className="fixed inset-0 h-full w-full" />
 
-      {hud.webglError ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0b0d12]/96 p-6 text-white">
-          <div className="max-w-md nitro-chamfer border border-red-500/40 bg-[#141822] p-6 text-center">
+      {hud.webglError && !dismissWebglError ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0b0d12]/88 p-6 text-white backdrop-blur-sm">
+          <div className="max-w-md nitro-chamfer border border-red-500/40 bg-[#141822] p-6 text-center shadow-2xl">
             <h1 className="font-display text-xl font-bold uppercase tracking-wider text-red-400">
               3D Graphics Unavailable
             </h1>
             <p className="mt-2 text-sm text-slate-300">{hud.webglError}</p>
+            <div className="mt-5 flex items-center justify-center gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setDismissWebglError(false);
+                  setEngineRetryKey((k) => k + 1);
+                }}
+                className="cursor-pointer rounded bg-amber-500 px-4 py-2 text-xs font-bold uppercase tracking-wider text-slate-950 transition hover:bg-amber-400"
+              >
+                Retry 3D
+              </button>
+              <button
+                type="button"
+                onClick={() => setDismissWebglError(true)}
+                className="cursor-pointer rounded border border-slate-600 bg-slate-800/80 px-4 py-2 text-xs font-semibold uppercase tracking-wider text-slate-200 transition hover:bg-slate-700"
+              >
+                Dismiss
+              </button>
+            </div>
           </div>
         </div>
+      ) : null}
+
+      {hud.webglError && dismissWebglError ? (
+        <button
+          type="button"
+          onClick={() => setDismissWebglError(false)}
+          className="fixed right-3 top-3 z-50 cursor-pointer rounded border border-red-500/40 bg-[#141822]/90 px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-red-300 backdrop-blur-sm transition hover:border-red-400 hover:text-white"
+        >
+          3D Off · Retry
+        </button>
       ) : null}
 
       {/* 1. Loading Screen */}
@@ -475,7 +543,9 @@ export default function App() {
       {/* 2. Home Screen */}
       {appScreen === 'home' && (
         <HomeScreen
-          currentBike={BIKE_SPECS[records.preferredBike]}
+          currentBike={getBikeConfig(records.preferredBike)}
+          currentTrack={getTrackConfig(records.preferredTrack)}
+          currentMode={getModeConfig(records.preferredMode)}
           coins={records.credits}
           xp={records.xp}
           careerStage={records.careerStage}
@@ -483,6 +553,15 @@ export default function App() {
           musicEnabled={settings.musicEnabled}
           onToggleMusic={handleToggleMusicEnabled}
           onPlay={() => {
+            handleStartRaceWithSetup(
+              records.preferredMode,
+              records.preferredTrack,
+              -1,
+              records.preferredSeason,
+              records.preferredWeather
+            );
+          }}
+          onModes={() => {
             engineRef.current?.unlockAudio();
             setAppScreen('modes');
           }}
@@ -501,7 +580,7 @@ export default function App() {
         <GarageScreen
           currentBikeId={records.preferredBike}
           coins={records.credits}
-          unlockedBikes={['commuter', 'cruiser', 'sport', 'superbike', 'suv_4x4', 'hatch_gt', 'sedan_turbo'] as BikeClassId[]}
+          unlockedBikes={BIKES.filter((b) => b.starter).map((b) => b.id)}
           bikeUpgrades={records.bikeUpgrades}
           currentLivery={records.bikeLiveries[records.preferredBike] ?? 'factory'}
           unlockedLiveries={records.unlockedLiveries}
@@ -538,10 +617,11 @@ export default function App() {
       {appScreen === 'modes' && (
         <ModeSelectScreen
           initialMode={records.preferredMode}
+          initialTrack={records.preferredTrack}
           initialSeason={records.preferredSeason}
           initialWeather={records.preferredWeather}
           careerStage={records.careerStage}
-          currentBike={BIKE_SPECS[records.preferredBike]}
+          currentBike={getBikeConfig(records.preferredBike)}
           onStartRace={handleStartRaceWithSetup}
           onBack={() => setAppScreen('home')}
         />
